@@ -27,7 +27,9 @@ The tool does not check apartment or unit numbers. It copies them to the output.
 1. Copy this folder to your computer, for example to `C:\Users\<you>\ny-address-validator`.
 2. Double-click **Start Validator.bat**. On the first start, it installs the Python packages into the `.venv` folder (1-2 minutes). Then your browser opens the tool. The tool uses a small **synthetic** sample database until you do step 3.
 3. Get the real statewide data:
-   1. Go to the NYS GIS Resource Hub (gis.ny.gov → Streets and Addresses → NYS Address Points).
+   1. Go to the NYS GIS Resource Hub, NYS Address Points page:
+      https://gis.ny.gov/streets-addresses
+      (About the data: https://gis.ny.gov/streets-addresses-faqs)
    2. Download the statewide file as **CSV**. (You can also download only the counties that you need.)
    3. Drag the downloaded CSV file onto **Build Reference.bat**. This makes `data\ny_addresses.duckdb`. It can take several minutes.
 4. Close the black window and start **Start Validator.bat** again. The sidebar shows the new data and its date.
@@ -55,6 +57,11 @@ because step 3 makes a new database file.
 
 ## Best input format
 
+The full specification is in [docs/INPUT_FORMAT.md](docs/INPUT_FORMAT.md).
+It has the column rules, checks to run before you drop a file, and a
+prompt that you can give to an LLM to write a Power Query or SQL
+transformation.
+
 Use split columns if you can. They give the best results:
 
 | house_number | street | apt | city | zip |
@@ -79,6 +86,10 @@ The tool keeps all your columns and adds these columns:
 | `source` | The data that made the match |
 | `reason` | What the tool changed, or why it did not find a match |
 | `option_1` .. `option_3` | The candidates for REVIEW rows |
+
+If one of your input columns has one of these names (for example
+`status`), the tool renames your column to `input_<name>` (`input_status`).
+The values in it do not change.
 
 ## How the tool decides
 
@@ -108,8 +119,9 @@ that Geosupport uses. It needs no installer. With PAD, the tool:
 To add PAD:
 
 1. Do the steps in "Setup" first.
-2. In a browser, go to NYC Planning's "BYTES of the BIG APPLE" page and
-   download the PAD zip file (Property Address Directory).
+2. In a browser, go to NYC Planning's PAD download page
+   (https://www.nyc.gov/site/planning/data-maps/open-data/dwn-pad.page)
+   and download the PAD zip file (Property Address Directory).
 3. Unzip it. Drag **bobaadr.txt** (the address file) onto **Add NYC PAD.bat**.
 4. Start the validator again. The sidebar shows the PAD file and its date.
 

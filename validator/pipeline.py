@@ -110,7 +110,28 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
         progress(1.0)
 
     extra = pd.DataFrame([_cols(r, a) for r, a in zip(results, addrs)], index=df.index)
-    overlap = [c for c in extra.columns if c in df.columns]
-    if overlap:
-        extra = extra.rename(columns={c: f"{c}_validated" for c in overlap})
-    return pd.concat([df, extra], axis=1)
+    return pd.concat([rename_reserved(df, list(extra.columns)), extra], axis=1)
+
+
+# Columns that the app adds to the result table.
+APP_COLUMNS = ["source_file", "choose"]
+
+
+def rename_reserved(df: pd.DataFrame, output_cols: list[str]) -> pd.DataFrame:
+    """Rename input columns whose names the validator or the app uses.
+
+    The validator's own columns keep their names, because the app reads
+    them by name ("status", "choose", ...). An input column "status"
+    becomes "input_status" (then "input_status_2", ... if that is taken).
+    """
+    reserved = {c.lower() for c in output_cols + APP_COLUMNS}
+    taken = {str(c).lower() for c in df.columns} | reserved
+    ren = {}
+    for c in df.columns:
+        if str(c).lower() in reserved:
+            new, n = f"input_{c}", 2
+            while new.lower() in taken:
+                new, n = f"input_{c}_{n}", n + 1
+            ren[c] = new
+            taken.add(new.lower())
+    return df.rename(columns=ren) if ren else df
