@@ -55,6 +55,20 @@ give the names yourself, for example:
 Update the data each quarter: do step 3 again. Then do step 5 again,
 because step 3 makes a new database file.
 
+### If you see "No module named duckdb"
+
+The packages are not in the `.venv` folder. A `pip install` that you type
+in a command window puts them in a different Python. Do these steps:
+
+1. Open a command window in this folder.
+2. Type: `.venv\Scripts\python.exe -m pip install -r requirements.txt`
+3. Double-click **Start Validator.bat** again.
+
+If step 2 shows "do not match the hashes", type the command again with
+`--no-cache-dir` after `install`. If step 2 fails in a different way, delete the `.venv` folder and double-click
+**Start Validator.bat**. It makes a new `.venv` folder and installs the packages.
+Start Validator.bat also installs the packages again when one of them is missing.
+
 ## How to use
 
 1. Double-click **Start Validator.bat**.
