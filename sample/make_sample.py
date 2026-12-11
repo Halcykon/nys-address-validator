@@ -104,6 +104,50 @@ def make_input(ref: list[dict], rng: random.Random) -> list[dict]:
     return out
 
 
+PAD_COLS = ["boro", "block", "lot", "bin", "lhnd", "lhns", "lcontpar", "lsos", "hhnd", "hhns",
+            "hcontpar", "hsos", "scboro", "sc5", "sclgc", "stname", "addrtype", "realb7sc",
+            "validlgcs", "dapsflag", "naubflag", "parity", "b10sc", "segid", "zipcode", "physical_id"]
+PAD_BORO = {"10036": 1, "10011": 1, "11201": 3, "11101": 4, "10301": 5}
+# Extra names for the same street (same street code) = aliases.
+PAD_ALIASES = {("10011", "7TH AVENUE"): ["FASHION AVENUE"]}
+# Ranges that are only in PAD (not in the NYS sample points).
+PAD_ONLY = [("10036", "W", "44TH", "STREET", 500, 520)]
+
+
+def _pad_name(pre, name, suf):
+    full = {"W": "WEST", "E": "EAST"}.get(pre, pre)
+    name = name[:-2] if name[:-2].isdigit() else name  # PAD writes "42", not "42ND"
+    return " ".join(x for x in [full, name, suf] if x)
+
+
+def make_pad(ref: list[dict], rng: random.Random) -> list[dict]:
+    """SYNTHETIC PAD address file in the expected bobaadr.txt layout."""
+    codes, rows = {}, []
+
+    def row(boro, z, stname, code, lo, hi):
+        return {"boro": boro, "block": str(rng.randint(1, 9999)), "lot": str(rng.randint(1, 99)),
+                "bin": str(boro * 1000000 + rng.randint(1, 999999)), "lhnd": lo, "lhns": "",
+                "lcontpar": "", "lsos": "", "hhnd": hi, "hhns": "", "hcontpar": "", "hsos": "",
+                "scboro": boro, "sc5": code, "sclgc": "01", "stname": stname, "addrtype": "",
+                "realb7sc": "", "validlgcs": "01", "dapsflag": "", "naubflag": "", "parity": "",
+                "b10sc": f"{boro}{code}0101", "segid": "", "zipcode": z, "physical_id": ""}
+
+    for r in ref:
+        z = r["ZipCode"]
+        if z not in PAD_BORO:
+            continue
+        key = (z, r["StreetNamePreDirectional"], r["StreetName"], r["StreetNamePostType"])
+        code = codes.setdefault(key[1:], f"{len(codes) + 10:05d}")
+        b = PAD_BORO[z]
+        names = [_pad_name(*key[1:])] + PAD_ALIASES.get((z, f"{r['StreetName']} {r['StreetNamePostType']}"), [])
+        for n in names:
+            rows.append(row(b, z, n, code, r["AddressNumber"], r["AddressNumber"]))
+    for z, pre, name, suf, lo, hi in PAD_ONLY:
+        code = codes.setdefault((pre, name, suf), f"{len(codes) + 10:05d}")
+        rows.append(row(PAD_BORO[z], z, _pad_name(pre, name, suf), code, str(lo), str(hi)))
+    return rows
+
+
 def main() -> None:
     rng = random.Random(7)
     ref = make_reference(rng)
@@ -114,6 +158,7 @@ def main() -> None:
             + (f" Apt {r['apt']}" if r["apt"] else "") + f", {r['city']} NY {r['zip']}".rstrip()}
            for r in inp]
     write(HERE / "sample_input_oneline.csv", one)
+    write(HERE / "sample_pad_bobaadr.txt", make_pad(ref, rng))
     print(f"{len(ref)} reference rows, {len(inp)} input rows")
 
 

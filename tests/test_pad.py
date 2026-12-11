@@ -1,0 +1,83 @@
+"""PAD (NYC aliases and house ranges) on the synthetic sample."""
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from validator.nyc_pad import house_sort
+from validator.pipeline import validate
+from validator.statewide_duckdb import StatewideMatcher
+
+ROOT = Path(__file__).resolve().parents[1]
+DB = ROOT / "data" / "test_pad.duckdb"
+MAP = {"house": "h", "street": "s", "city": "c", "zip": "z"}
+
+
+def run(args):
+    subprocess.run([sys.executable, *map(str, args)], check=True, capture_output=True)
+
+
+@pytest.fixture(scope="module")
+def matcher():
+    run([ROOT / "sample" / "make_sample.py"])
+    run([ROOT / "scripts" / "build_reference.py", ROOT / "sample" / "sample_reference.csv", "--out", DB])
+    run([ROOT / "scripts" / "build_pad.py", ROOT / "sample" / "sample_pad_bobaadr.txt", "--db", DB])
+    return StatewideMatcher(DB)
+
+
+def _ref_house(street, z):
+    ref = pd.read_csv(ROOT / "sample" / "sample_reference.csv", dtype=str)
+    return ref[(ref.StreetName == street) & (ref.ZipCode == z)].AddressNumber.iloc[0]
+
+
+def one(matcher, h, s, c, z):
+    return validate(pd.DataFrame([{"h": h, "s": s, "c": c, "z": z}]), MAP, matcher).iloc[0]
+
+
+def test_house_sort():
+    assert house_sort("123A") == 123
+    assert house_sort("37-15") == 370015
+    assert house_sort("") is None
+
+
+def test_alias_rewritten(matcher):
+    assert matcher.pad is not None
+    h = _ref_house("7TH", "10011")
+    o = one(matcher, h, "Fashion Ave", "New York", "10011")
+    assert o.status == "VALID"
+    assert o.std_street == "7TH AVENUE"
+    assert "alias" in o.reason
+    assert o.bbl and o.bin
+
+
+def test_pad_only_range(matcher):
+    o = one(matcher, "510", "W 44th St", "New York", "10036")
+    assert (o.status, o.source) == ("VALID", "NYC PAD")
+    assert o.bbl.startswith("1")
+    # Wrong side of the street / out of range: never VALID or FIXED.
+    # (REVIEW is allowed: the house-typo step can offer a nearby real number.)
+    for h in ("511", "530"):
+        assert one(matcher, h, "W 44th St", "New York", "10036").status not in ("VALID", "FIXED")
+
+
+def test_bbl_added_to_valid_nyc_rows(matcher):
+    h = _ref_house("COURT", "11201")
+    o = one(matcher, h, "Court St", "Brooklyn", "11201")
+    assert o.status == "VALID" and o.bbl.startswith("3") and o.bin
+
+
+def test_upstate_unchanged(matcher):
+    h = _ref_house("LARK", "12207")
+    o = one(matcher, h, "Lark St", "Albany", "12207")
+    assert o.status == "VALID" and o.bbl == ""
+
+
+def test_bad_pad_file_is_refused(tmp_path):
+    bad = tmp_path / "bobabbl.txt"
+    bad.write_text("boro,block,lot,bbl\n1,1,1,1000010001\n")
+    p = subprocess.run([sys.executable, ROOT / "scripts" / "build_pad.py", bad, "--db", DB],
+                       capture_output=True, text=True)
+    assert p.returncode != 0
+    assert "Columns in the file" in p.stderr

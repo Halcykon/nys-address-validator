@@ -10,6 +10,7 @@ Order of steps for each address:
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 import duckdb
@@ -17,8 +18,10 @@ import pandas as pd
 from rapidfuzz import fuzz, process
 from rapidfuzz.distance import JaroWinkler, Levenshtein
 
-from .classify import NOT_FOUND, VALID, Candidate, Result, decide
-from .normalize import Address, street_base
+from .classify import FIXED, NOT_FOUND, REVIEW, VALID, Candidate, Result, decide
+from .normalize import Address, street_base, street_key
+from .nyc_pad import PadIndex
+from .router import borough_for
 
 SOURCE = "NYS address points"
 
@@ -67,6 +70,7 @@ class StatewideMatcher:
         self.con = duckdb.connect(self.db_path, read_only=True)
         self.meta = dict(self.con.execute("SELECT key, value FROM meta").fetchall())
         self._load_streets()
+        self.pad = PadIndex(self.con) if PadIndex.available(self.con) else None
 
     def _load_streets(self) -> None:
         self.by_zip: dict[str, list[str]] = defaultdict(list)
@@ -219,11 +223,53 @@ class StatewideMatcher:
         return decide(cands, SOURCE, "")
 
     def match(self, addrs: list[Address], progress=None) -> list[Result]:
-        done = self.exact_bulk(addrs)
+        boros = [borough_for(a) for a in addrs] if self.pad else [None] * len(addrs)
+
+        # NYC alias -> the street name that the NYS data uses.
+        work = list(addrs)
+        aliased: dict[int, tuple[str, str]] = {}
+        if self.pad:
+            for i, (a, b) in enumerate(zip(addrs, boros)):
+                if b:
+                    canon = self.pad.canonical(b, a.street_key)
+                    if canon:
+                        work[i] = replace(a, street=canon, notes=list(a.notes))
+                        aliased[i] = (a.street, canon)
+
+        done = self.exact_bulk(work)
         out: list[Result] = []
         n = len(addrs)
-        for i, a in enumerate(addrs):
+        for i, a in enumerate(work):
             out.append(done[i] if i in done else self.fuzzy(a))
             if progress and (i % 50 == 0 or i == n - 1):
                 progress((i + 1) / n)
+
+        for i, (orig, canon) in aliased.items():
+            r = out[i]
+            note = f"'{orig}' is an alias of '{canon}'"
+            if r.best:
+                r.best.changes.insert(0, note)
+            r.reason = note if r.status == VALID else f"{note}; {r.reason}"
+
+        if self.pad:
+            for i, b in enumerate(boros):
+                if b:
+                    out[i] = self._pad_step(work[i], b, out[i])
         return out
+
+    def _pad_step(self, a: Address, boro: int, r: Result) -> Result:
+        """Use PAD ranges: add BBL/BIN, or confirm a house number NYS lacks."""
+        if r.status in (VALID, FIXED) and r.best:
+            c = self.pad.range_match(boro, street_key(r.best.street), r.best.house)
+            if c:
+                r.best.extra.update({k: v for k, v in c.extra.items() if v})
+            return r
+        if r.status == NOT_FOUND or (r.status == REVIEW and r.best and not r.best.house_exact):
+            c = self.pad.range_match(boro, a.street_key, a.house_key)
+            if c:
+                if a.zip_key and c.zip and a.zip_key != c.zip:
+                    c.changes.append(f"ZIP {a.zip_key} -> {c.zip}")
+                    c.score = 0.97
+                    return Result(FIXED, 0.97, c, [c], "NYC PAD", "; ".join(c.changes))
+                return self.pad.as_result(c, "house number is in a PAD address range")
+        return r

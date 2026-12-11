@@ -60,6 +60,16 @@ with st.sidebar:
     st.caption(f"Built: {matcher.meta.get('built_at', '?')}")
     st.caption(f"Addresses: {int(matcher.meta.get('address_count', 0)):,}")
 
+    st.header("NYC PAD")
+    if matcher.pad:
+        st.caption(f"File: {matcher.meta.get('pad_file', '?')}")
+        st.caption(f"Built: {matcher.meta.get('pad_built_at', '?')}")
+        st.caption(f"Ranges: {int(matcher.meta.get('pad_ranges', 0)):,} · "
+                   f"aliases: {int(matcher.meta.get('pad_aliases', 0)):,}")
+    else:
+        st.caption("Not loaded. Drag bobaadr.txt onto \"Add NYC PAD.bat\" to add NYC "
+                   "street aliases, BBL, and BIN.")
+
     st.header("NYC Geosupport")
     nyc, nyc_msg = get_nyc()
     use_nyc = False

@@ -39,7 +39,10 @@ give the names yourself, for example:
 .venv\Scripts\python.exe scripts\build_reference.py file.csv --map house=AddressNumber --map zip=ZipCode
 ```
 
-Update the data each quarter: do step 3 again.
+5. Optional, for NYC: add the NYC PAD file (see "NYC PAD" below).
+
+Update the data each quarter: do step 3 again. Then do step 5 again,
+because step 3 makes a new database file.
 
 ## How to use
 
@@ -89,6 +92,37 @@ The tool keeps all your columns and adds these columns:
 A wrong automatic fix is worse than a REVIEW row, so the rules are strict.
 On the synthetic test set: 95% of typo rows are fixed automatically, and 0 rows are fixed wrongly.
 
+## NYC PAD (optional, no admin rights)
+
+PAD (Property Address Directory) is the free NYC Planning address file
+that Geosupport uses. It needs no installer. With PAD, the tool:
+
+- Accepts NYC street-name aliases. For example, "FASHION AVENUE" is
+  changed to the name that the NYS data uses ("7 AVENUE"). The row stays
+  VALID, and the `reason` column shows the alias.
+- Accepts a NYC house number that is not in the NYS data, if it is inside
+  a PAD house-number range on the same street and the same side of the
+  street. The `source` column shows "NYC PAD".
+- Adds the BBL (tax lot) and BIN (building number) to NYC rows.
+
+To add PAD:
+
+1. Do the steps in "Setup" first.
+2. In a browser, go to NYC Planning's "BYTES of the BIG APPLE" page and
+   download the PAD zip file (Property Address Directory).
+3. Unzip it. Drag **bobaadr.txt** (the address file) onto **Add NYC PAD.bat**.
+4. Start the validator again. The sidebar shows the PAD file and its date.
+
+PAD has a new release about each quarter. Each time, do steps 2 to 4 again.
+
+**Note:** The PAD loader reads the header row of `bobaadr.txt`. It
+needs these columns: `boro`, `lhnd`, `hhnd`, `stname`, `zipcode`, and
+`b10sc` (or `scboro` and `sc5`). It uses `block`, `lot`, and `bin` if
+they are in the file. If a column is missing, the loader stops and
+shows all the column names. Then send the list to the developer. These
+column names come from earlier PAD releases. They are not yet tested on
+the current release.
+
 ## NYC Geosupport (optional)
 
 NYC rows use the NYS address point data, so Geosupport is not necessary.
@@ -107,6 +141,7 @@ On a locked computer, ask your IT department to install it.
 pip install -r requirements.txt
 python sample/make_sample.py
 python scripts/build_reference.py sample/sample_reference.csv --out data/sample.duckdb
+python scripts/build_pad.py sample/sample_pad_bobaadr.txt --db data/sample.duckdb
 python -m pytest -q
 streamlit run app.py
 ```
@@ -118,15 +153,18 @@ app.py                       Streamlit page
 validator/normalize.py       Parse and normalize addresses (USPS abbreviations)
 validator/router.py          NYC borough or not
 validator/statewide_duckdb.py  Exact and fuzzy match against DuckDB
+validator/nyc_pad.py         NYC PAD aliases and house-number ranges
 validator/nyc_geosupport.py  Optional Geosupport path
 validator/classify.py        Scores -> status rules
 validator/pipeline.py        Column mapping and output table
 scripts/build_reference.py   Builds the DuckDB file from the NYS file
+scripts/build_pad.py         Adds the NYC PAD file to the DuckDB file
 sample/                      Synthetic sample data (not real records)
 tests/                       Unit tests and the accuracy test
 ```
 
 ## Planned next steps
 
-- Add NYC Planning's PAD file (Property Address Directory) as a DuckDB table. It gives NYC street-name aliases and house-number ranges without Geosupport.
+- Test the PAD loader with the current PAD release.
+- Use PAD aliases in the fuzzy step too (today a typo in an alias name, such as "FASHON AVE", is not matched to the alias).
 - Test with the real NYS file. Check the coverage in the counties that you use.

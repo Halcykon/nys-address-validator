@@ -15,6 +15,7 @@ if not exist ".venv\Scripts\python.exe" (
 if not exist "data\ny_addresses.duckdb" if not exist "data\sample.duckdb" (
   echo No reference data yet. Building the small SYNTHETIC sample for a demo...
   ".venv\Scripts\python.exe" scripts\build_reference.py sample\sample_reference.csv --out data\sample.duckdb
+  ".venv\Scripts\python.exe" scripts\build_pad.py sample\sample_pad_bobaadr.txt --db data\sample.duckdb
 )
 echo Opening http://localhost:8501 ... Close this window to stop the validator.
 ".venv\Scripts\python.exe" -m streamlit run app.py

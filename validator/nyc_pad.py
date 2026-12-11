@@ -1,0 +1,77 @@
+"""NYC Property Address Directory (PAD) support, without Geosupport.
+
+PAD is the NYC Planning address file behind Geosupport. We use it for two
+things:
+  1. Street-name aliases. All names with the same borough + 5-digit street
+     code are the same street ("6 AVENUE" = "AVENUE OF THE AMERICAS").
+     An alias is rewritten to the name that the NYS address points use.
+  2. House-number ranges with BBL and BIN. A NYC house number that is not
+     in the NYS data, but is inside a PAD range on the same street, is VALID.
+
+Tables (made by scripts/build_pad.py, stored in the same DuckDB file):
+  pad_alias(boro, street_key, grp, canonical)   canonical may be ''
+  pad_ranges(boro, grp, lo, hi, parity, street_display, zip, bbl, bin)
+"""
+from __future__ import annotations
+
+import re
+
+from .classify import VALID, Candidate, Result
+from .router import BOROUGH_LABEL
+
+SOURCE = "NYC PAD"
+
+
+def house_sort(h: str) -> int | None:
+    """Number for range checks. '123A' -> 123; Queens '37-15' -> 370015."""
+    s = str(h or "").strip().upper()
+    m = re.match(r"^(\d+)\s*-\s*(\d+)", s)
+    if m:
+        return int(m.group(1)) * 10000 + int(m.group(2))
+    m = re.match(r"^(\d+)", s)
+    return int(m.group(1)) if m else None
+
+
+def parity(n: int) -> int:
+    return n % 2
+
+
+class PadIndex:
+    def __init__(self, con):
+        self.con = con
+        self.alias: dict[tuple[int, str], tuple[str, str]] = {}
+        for boro, key, grp, canon in con.execute(
+                "SELECT boro, street_key, grp, canonical FROM pad_alias").fetchall():
+            self.alias[(int(boro), key)] = (grp, canon)
+
+    @staticmethod
+    def available(con) -> bool:
+        names = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+        return {"pad_alias", "pad_ranges"} <= names
+
+    def canonical(self, boro: int, key: str) -> str | None:
+        """SAM street name for an alias, or None if no rewrite is needed."""
+        hit = self.alias.get((boro, key))
+        if hit and hit[1] and hit[1] != key:
+            return hit[1]
+        return None
+
+    def range_match(self, boro: int, key: str, house: str) -> Candidate | None:
+        hit = self.alias.get((boro, key))
+        n = house_sort(house)
+        if not hit or n is None:
+            return None
+        rows = self.con.execute(
+            """SELECT street_display, zip, bbl, bin, lo, hi FROM pad_ranges
+               WHERE boro = ? AND grp = ? AND lo <= ? AND hi >= ? AND parity = ?
+               ORDER BY hi - lo LIMIT 1""",
+            [boro, hit[0], n, n, parity(n)]).fetchall()
+        if not rows:
+            return None
+        st, z, bbl, bin_, *_ = rows[0]
+        return Candidate(1.0, house, st, BOROUGH_LABEL.get(boro, ""), z or "",
+                         county=BOROUGH_LABEL.get(boro, ""),
+                         extra={"bbl": bbl or "", "bin": bin_ or ""})
+
+    def as_result(self, cand: Candidate, note: str) -> Result:
+        return Result(VALID, 1.0, cand, [cand], SOURCE, note)
