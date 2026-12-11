@@ -26,15 +26,17 @@ def test_stray_quote_rows_are_recovered_and_utm_is_converted(tmp_path):
         street = f"Main St {i}"
         note = '"Apt 1, Rear"' if i % 7 == 0 and not 20000 <= i < 28000 else ""
         if i == 20000:
-            note = '"SUFFOLK COUNTY\\GFAGAN""'  # unterminated quote, as in the NYS file
+            note = '""COUNTY\\GFAGAN""'  # as in the NYS file: DuckDB rejects it
+        if i == 25000:
+            note = '"Apt 9\r\nRear"'  # a quoted value with a line break is valid
         rows.append(f"{i},{i},{street},{note},11701,Amityville,634453.8376696613,4507061.409128247")
     con, out = build(tmp_path, rows)
     n, lat_min, lat_max, lon_min, lon_max = con.execute(
         "SELECT count(*), min(lat), max(lat), min(lon), max(lon) FROM addresses").fetchone()
-    # The bad quote hides about 8,000 rows from the CSV reader; the repair
-    # pass reads each line alone and gets all of them back.
+    # The bad value makes DuckDB skip good rows after it; the repair pass
+    # gets all of them back, and keeps the value with a line break.
     assert n == 30000, out
-    assert "Repaired: 30,000 rows read, 0 rows dropped" in out
+    assert "Repaired: 30,000 rows read" in out and "0 records dropped" in out
     # 7 Sunshine Ln, North Amityville (UTM 18N 634453.8 E, 4507061.4 N)
     assert abs(lat_min - 40.7035) < 1e-3 and abs(lat_max - 40.7035) < 1e-3
     assert abs(lon_min + 73.4084) < 1e-3 and abs(lon_max + 73.4084) < 1e-3

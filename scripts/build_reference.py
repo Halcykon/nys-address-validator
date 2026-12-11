@@ -117,45 +117,30 @@ def fix_coordinates(con: duckdb.DuckDBPyConnection) -> None:
     con.execute(f"UPDATE stage SET lat = {lat}, lon = {lon}")
 
 
-def count_csv_rows(path: Path) -> int:
-    """Number of data lines in a CSV file (newlines minus the header)."""
-    n, last = 0, b"\n"
-    with open(path, "rb") as f:
-        while chunk := f.read(1 << 24):
-            n += chunk.count(b"\n")
-            last = chunk[-1:]
-    if last != b"\n":
-        n += 1
-    return max(n - 1, 0)
-
-
 def repair_csv(src: Path, dst: Path) -> tuple[int, int]:
-    """Write a clean copy of src, reading each line on its own.
+    """Write a clean copy of src with Python's lenient CSV reader.
 
-    A stray quote makes a CSV reader treat the next lines as one long quoted
-    value, so one bad row can hide thousands of good rows. Here each line is
-    parsed alone. If the normal parse gives the wrong number of columns, the
-    line is split at each comma with quotes ignored. Lines that still do not
-    fit are dropped. Returns (rows written, rows dropped).
+    The NYS file has values such as ""COUNTY\\GFAGAN"" (a quoted field that
+    starts with two quotes). DuckDB's reader rejects these records and loses
+    its place, so it skips the good records that follow. Python's reader
+    keeps them, and also keeps quoted values that contain a line break.
+    Records with the wrong number of columns are dropped.
+    Returns (records written, records dropped).
     """
     kept = dropped = 0
     with open(src, encoding="utf-8", errors="surrogateescape", newline="") as fin, \
          open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="") as fout:
-        header = next(csv.reader([fin.readline()]))
-        ncols = len(header)
+        r = csv.reader(fin)
+        header = next(r)
         w = csv.writer(fout, lineterminator="\n")
         w.writerow(header)
-        for lineno, line in enumerate(fin, start=2):
-            line = line.rstrip("\r\n")
-            if not line.strip():
+        for row in r:
+            if not row:
                 continue
-            row = next(csv.reader([line]), [])
-            if len(row) != ncols:
-                row = [v.strip('"') for v in line.split(",")]
-            if len(row) != ncols:
+            if len(row) != len(header):
                 dropped += 1
                 if dropped <= 5:
-                    print(f"    dropped line {lineno}: {line[:150]}")
+                    print(f"    dropped record at line {r.line_num}: {','.join(row)[:150]}")
                 continue
             w.writerow(row)
             kept += 1
@@ -225,20 +210,25 @@ def build(src: Path, out: Path, overrides: dict[str, str], layer: str | None = N
     print("Reading source ...")
     rows_read = make_stage()
     if src.suffix.lower() in (".csv", ".txt"):
-        total = count_csv_rows(src)
-        if rows_read < total:
-            print(f"  {total - rows_read:,} of {total:,} rows could not be read (for example, a stray quote).")
-            print("  Repairing the file line by line. This takes a few minutes ...")
+        try:
+            rejects = con.execute("SELECT count(*) FROM reject_errors").fetchone()[0]
+        except duckdb.Error:
+            rejects = 0
+        if rejects:
+            print(f"  The CSV reader rejected {rejects:,} records (for example, a stray quote),"
+                  " and can skip good records after them.")
+            print("  Reading the file again with a lenient reader. This takes a few minutes ...")
             clean = Path(tempfile.gettempdir()) / f"{src.stem}.repaired.csv"
+            first = rows_read
             try:
-                kept, dropped = repair_csv(src, clean)
+                _, dropped = repair_csv(src, clean)
                 con.execute("DROP TABLE stage")
                 con.execute("DROP VIEW src")
                 open_source(con, clean, None)
                 rows_read = make_stage()
             finally:
                 clean.unlink(missing_ok=True)
-            print(f"  Repaired: {rows_read:,} rows read, {dropped:,} rows dropped.")
+            print(f"  Repaired: {rows_read:,} rows read ({rows_read - first:+,}), {dropped:,} records dropped.")
     fix_coordinates(con)
 
     # Normalize each distinct value once in Python (same code as the app).
