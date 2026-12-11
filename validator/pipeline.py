@@ -5,7 +5,7 @@ import re
 
 import pandas as pd
 
-from .classify import EMPTY, Result
+from .classify import EMPTY, NOT_FOUND, Result, split_not_found
 from .normalize import Address, from_parts, parse_full
 from .router import borough_for
 from .statewide_duckdb import StatewideMatcher
@@ -56,11 +56,26 @@ def row_address(row: pd.Series, m: dict) -> Address:
     return from_parts(val("house"), val("street"), val("unit"), val("city"), val("zip"), val("state"))
 
 
-def _cols(r: Result, a: Address) -> dict:
+def input_line(row: pd.Series, m: dict) -> str:
+    """The address as it is in the input file, on one line (for comparison)."""
+    def val(f):
+        col = m.get(f)
+        v = row[col] if col and col in row and pd.notna(row[col]) else ""
+        return " ".join(str(v).split())
+
+    street = val("full") or " ".join(x for x in (val("house"), val("street")) if x)
+    if val("unit"):
+        street = f"{street} {val('unit')}"
+    tail = " ".join(x for x in (val("city"), val("state"), val("zip")) if x)
+    return ", ".join(x for x in (street, tail) if x)
+
+
+def _cols(r: Result, a: Address, raw: str = "") -> dict:
     b = r.best
     d = {
         "status": r.status,
         "confidence": r.confidence,
+        "input_address": raw,
         "std_house": b.house if b else "",
         "std_street": b.street if b else "",
         "std_unit": a.unit,
@@ -108,8 +123,12 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
             results[i] = r
     if progress:
         progress(1.0)
+    for r in results:
+        if r.status == NOT_FOUND:
+            r.status = split_not_found(r.reason)
 
-    extra = pd.DataFrame([_cols(r, a) for r, a in zip(results, addrs)], index=df.index)
+    raws = [input_line(row, mapping) for _, row in df.iterrows()]
+    extra = pd.DataFrame([_cols(r, a, raw) for r, a, raw in zip(results, addrs, raws)], index=df.index)
     return pd.concat([rename_reserved(df, list(extra.columns)), extra], axis=1)
 
 

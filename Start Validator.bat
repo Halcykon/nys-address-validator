@@ -12,7 +12,7 @@ if not exist ".venv\Scripts\python.exe" (
 )
 REM Install or repair the packages each time one of them is missing,
 REM for example after an install that stopped before it was complete.
-".venv\Scripts\python.exe" -c "import duckdb, streamlit, pandas, usaddress, rapidfuzz, openpyxl" 2>nul
+".venv\Scripts\python.exe" -c "import duckdb, streamlit, pandas, usaddress, rapidfuzz, openpyxl, jellyfish" 2>nul
 if errorlevel 1 (
   echo Installing the Python packages into .venv. This takes 1-2 minutes...
   ".venv\Scripts\python.exe" -m pip install --upgrade pip

@@ -99,3 +99,66 @@ def test_alias_only_used_in_its_borough(matcher):
     h = _ref_house("STATE", "12207")
     o = one(matcher, h, "Fashon Ave", "Albany", "12207")
     assert o.status not in ("VALID", "FIXED")
+
+
+def _snd_line(boro: str, name: str, sc5: str, gft: str = " ") -> str:
+    head = f"1{boro}{name:<32}VS{boro}{sc5}01010  {' '}{gft}{len(name):02d}{name:<32}"
+    return f"{head:<200}\n"
+
+
+@pytest.fixture(scope="module")
+def snd_matcher(tmp_path_factory, matcher):
+    d = tmp_path_factory.mktemp("pad")
+    (d / "bobaadr.txt").write_bytes((ROOT / "sample" / "sample_pad_bobaadr.txt").read_bytes())
+    (d / "snd26Ccow.txt").write_text(
+        "0000SND 2612012603000003" + " " * 174 + "\n"
+        + _snd_line("1", "HELLS KITCHEN STREET", "00011")          # alias of WEST 44 STREET
+        + _snd_line("1", "NOT A STREET", "99999")                   # no PAD ranges: ignored
+        + _snd_line("1", "W 44 TRUNCATED", "00011", gft="S"),       # type-S: skipped
+        encoding="latin-1")
+    db = d / "snd.duckdb"
+    db.write_bytes(DB.read_bytes())
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_pad.py"), str(d / "bobaadr.txt"),
+                        "--db", str(db)], capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    assert "1 more street names" in p.stdout, p.stdout
+    m = StatewideMatcher(db)
+    yield m
+    m.con.close()
+
+
+def test_snd_alias_is_loaded(snd_matcher):
+    o = one(snd_matcher, "510", "Hells Kitchen St", "New York", "10036")
+    assert (o.status, o.source) == ("VALID", "NYC PAD")
+    assert o.std_street == "WEST 44 STREET"
+
+
+def test_street_typo_found_in_pad_names(snd_matcher):
+    # No NYS address point has house 510, so only PAD can fix the typo.
+    o = one(snd_matcher, "510", "Hells Kitchn St", "New York", "10036")
+    assert (o.status, o.source) == ("FIXED", "NYC PAD")
+    assert o.std_street == "WEST 44 STREET"
+    # A typo is never accepted if the house number is not in a PAD range.
+    assert one(snd_matcher, "530", "Hells Kitchn St", "New York", "10036").status not in ("VALID", "FIXED")
+
+
+def test_not_found_is_split(matcher):
+    assert one(matcher, "", "State St", "Albany", "12207").status == "INCOMPLETE"
+    assert one(matcher, "99999", "State St", "Albany", "12207").status == "HOUSE_NOT_FOUND"
+    assert one(matcher, "12", "Qwxzy Rd", "Albany", "12207").status == "NO_SUCH_STREET"
+    assert one(matcher, "12", "State St", "", "").status == "INCOMPLETE"
+
+
+def test_sounds_alike():
+    from validator.statewide_duckdb import sounds_alike
+    assert sounds_alike("LUCAUT LN", "LOOKOUT LN")
+    assert sounds_alike("CATHRYN AVE", "KATHERINE AVE")
+    assert not sounds_alike("STATE AVE", "STATE ST")      # different suffix
+    assert not sounds_alike("W 42 ST", "W 24 ST")         # numbers never change
+
+
+def test_sounds_like_is_only_review(matcher):
+    h = _ref_house("STATE", "12207")
+    o = one(matcher, h, "Staight St", "Albany", "12207")
+    assert o.status == "REVIEW"
+    assert o.option_1.startswith(f"{h} STATE")

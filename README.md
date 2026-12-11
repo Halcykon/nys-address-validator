@@ -5,9 +5,31 @@ A local tool that checks New York State addresses in CSV files.
 - It marks each address **VALID** (the address is in the official data).
 - It fixes typos and format errors when one fix is clear (**FIXED**).
 - It shows up to 3 options when the fix is not clear (**REVIEW**). You choose.
-- It marks the address **NOT_FOUND** when it finds no good match.
+- It marks a street name that only sounds like a real street ("Lucaut Ln"
+  for "Lookout Ln") as **REVIEW**. It never fixes these automatically.
+- When it finds no good match, it tells you why:
+  - **HOUSE_NOT_FOUND**: the street exists, but the house number is not in
+    the data. The address can be real (for example, a new building).
+  - **NO_SUCH_STREET**: no street with that name, or a similar name, in that
+    ZIP or city. This is most likely a bad address.
+  - **INCOMPLETE**: no house number, no street, or no ZIP and no city.
+
+The tool cannot say if an address gets mail. Only USPS can say that. The
+NYS data has no PO boxes, and it does not have all new buildings.
 
 All work stays on your computer. The tool does not send data to the internet.
+
+## Tested data versions
+
+This tool is tested only with the data releases below. The NYS and NYC
+offices can change the file layout, the column names, or the download
+links in a new release. If you use a newer release and the build or the
+results look wrong, compare it with these releases first.
+
+| Data | Release tested | Size |
+|---|---|---|
+| NYS Address Points CSV (`NYS_Address_Points_1697399394052367701.csv`) | downloaded 2026-12-11 | 5,626,480 records, 62 columns, x/y in UTM 18N |
+| NYC PAD (`bobaadr.txt`, `snd26Ccow.txt`) | 26C, downloaded 2026-12-11 | 1,325,025 address rows, 121,069 street names |
 
 ## What "VALID" means
 
@@ -80,8 +102,11 @@ Start Validator.bat also installs the packages again when one of them is missing
 2. Drag one or more CSV files into the drop zone.
 3. Check the column selections. The tool guesses them from the header names.
 4. Click **Validate**.
-5. Examine the FIXED, REVIEW, and NOT_FOUND rows. For REVIEW rows, select an option in the **Choose** column. Then click **Apply my choices**.
-6. Click **Download CSV** or **Download Excel**. The Excel file has separate sheets for REVIEW and NOT_FOUND rows.
+5. Make a choice for the REVIEW rows in one of the three tabs:
+   - **Review one by one**: your address is next to Match 1-3. Select one, then click **Save and next**.
+   - **Bulk choices**: the REVIEW rows are in groups of the same problem. Accept Match 1 for a whole group, keep a whole group as entered, or click **Review these**.
+   - **All rows (table)**: select a value in the **✏️ Your choice** column, then click **Save my choices**.
+6. Click **Download CSV**, or **Prepare Excel file** and then **Download Excel**. The Excel file has separate sheets for REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, and INCOMPLETE rows.
 
 ## Best input format
 
@@ -105,7 +130,8 @@ The tool keeps all your columns and adds these columns:
 
 | Column | Meaning |
 |---|---|
-| `status` | VALID, FIXED, REVIEW, NOT_FOUND, or EMPTY |
+| `status` | VALID, FIXED, REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, INCOMPLETE, or EMPTY. After your choices also KEPT or REJECTED |
+| `input_address` | Your address on one line, as it is in your file |
 | `confidence` | 0 to 1 |
 | `std_house`, `std_street`, `std_unit`, `std_city`, `std_state`, `std_zip` | The standardized (corrected) address parts |
 | `std_address` | The standardized address on one line |
@@ -131,20 +157,25 @@ The values in it do not change.
 A wrong automatic fix is worse than a REVIEW row, so the rules are strict.
 On the synthetic test set: 95% of typo rows are fixed automatically, and 0 rows are fixed wrongly.
 
-## NYC PAD (optional, no admin rights)
+## NYC PAD (strongly recommended for NYC addresses)
 
-PAD (Property Address Directory) is the free NYC Planning address file
-that Geosupport uses. It needs no installer. With PAD, the tool:
+The public NYS Address Points file has almost no addresses in the five
+boroughs of New York City. For NYC addresses, the tool uses PAD
+(Property Address Directory), the free NYC Planning address file that
+Geosupport uses. It needs no installer. With PAD, the tool:
 
-- Accepts NYC street-name aliases. For example, "FASHION AVENUE" is
-  changed to the name that the NYS data uses ("7 AVENUE"). The row stays
-  VALID, and the `reason` column shows the alias.
-- Fixes typos in alias names too. For example, "FASHON AVE" becomes
-  "7 AVENUE" (status FIXED). The tool uses an alias only in its own
-  borough.
-- Accepts a NYC house number that is not in the NYS data, if it is inside
-  a PAD house-number range on the same street and the same side of the
-  street. The `source` column shows "NYC PAD".
+- Accepts a NYC address if the house number is inside a PAD house-number
+  range on the same street and the same side of the street. The `source`
+  column shows "NYC PAD".
+- Accepts NYC street-name aliases from the PAD Street Name Dictionary.
+  For example, "6 AVENUE" is AVENUE OF THE AMERICAS, and "CENTER ST" is
+  CENTRE STREET. The tool uses an alias only in its own borough.
+- Fixes typos in NYC street names, for example "EASTRN PKWY" becomes
+  EASTERN PARKWAY (status FIXED). It does this only if the house number
+  is in a PAD range on that street, and the match is clearly the best one.
+- Never changes a NYC ZIP code automatically. The same street name can be
+  two different streets ("EAST 5 STREET" is in Manhattan and in
+  Brooklyn), so a ZIP change is always REVIEW.
 - Adds the BBL (tax lot) and BIN (building number) to NYC rows.
 
 To add PAD:
@@ -152,8 +183,11 @@ To add PAD:
 1. Do the steps in "Setup" first.
 2. In a browser, go to NYC Planning's PAD download page
    (https://www.nyc.gov/content/planning/pages/resources/datasets/pad)
-   and download the PAD zip file (Property Address Directory).
-3. Unzip it. Drag **bobaadr.txt** (the address file) onto **Add NYC PAD.bat**.
+   and download the PAD zip file (Property Address Directory). NYC Open
+   Data has the same file: https://data.cityofnewyork.us/download/bc8t-ecyu/application/zip
+3. Unzip it. Keep **bobaadr.txt** and the **snd*.txt** file (for example
+   snd26Ccow.txt) in the same folder. Drag **bobaadr.txt** onto
+   **Add NYC PAD.bat**. The loader finds the snd file in the same folder.
 4. Start the validator again. The sidebar shows the PAD file and its date.
 
 PAD has a new release about each quarter. Each time, do steps 2 to 4 again.
@@ -162,9 +196,8 @@ PAD has a new release about each quarter. Each time, do steps 2 to 4 again.
 needs these columns: `boro`, `lhnd`, `hhnd`, `stname`, `zipcode`, and
 `b10sc` (or `scboro` and `sc5`). It uses `block`, `lot`, and `bin` if
 they are in the file. If a column is missing, the loader stops and
-shows all the column names. Then send the list to the developer. These
-column names come from earlier PAD releases. They are not yet tested on
-the current release.
+shows all the column names. Tested on PAD release 26C (December 2026):
+1,325,025 address rows and 121,069 street names.
 
 ## NYC Geosupport (optional)
 
