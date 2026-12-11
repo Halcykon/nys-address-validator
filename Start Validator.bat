@@ -16,7 +16,7 @@ REM for example after an install that stopped before it was complete.
 if errorlevel 1 (
   echo Installing the Python packages into .venv. This takes 1-2 minutes...
   ".venv\Scripts\python.exe" -m pip install --upgrade pip
-  ".venv\Scripts\python.exe" -m pip install -r requirements.txt
+  ".venv\Scripts\python.exe" -m pip install --no-cache-dir -r requirements.txt
   if errorlevel 1 (
     echo ERROR: The package install failed. Read the messages above. See README.md.
     pause

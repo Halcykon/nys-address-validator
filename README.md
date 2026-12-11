@@ -64,7 +64,8 @@ in a command window puts them in a different Python. Do these steps:
 2. Type: `.venv\Scripts\python.exe -m pip install -r requirements.txt`
 3. Double-click **Start Validator.bat** again.
 
-If step 2 fails, delete the `.venv` folder and double-click
+If step 2 shows "do not match the hashes", type the command again with
+`--no-cache-dir` after `install`. If step 2 fails in a different way, delete the `.venv` folder and double-click
 **Start Validator.bat**. It makes a new `.venv` folder and installs the packages.
 Start Validator.bat also installs the packages again when one of them is missing.
 
