@@ -40,9 +40,13 @@ class PadIndex:
     def __init__(self, con):
         self.con = con
         self.alias: dict[tuple[int, str], tuple[str, str]] = {}
+        # (borough, NYS street name) -> alias names that point to it.
+        self.by_canon: dict[tuple[int, str], list[str]] = {}
         for boro, key, grp, canon in con.execute(
                 "SELECT boro, street_key, grp, canonical FROM pad_alias").fetchall():
             self.alias[(int(boro), key)] = (grp, canon)
+            if canon and canon != key:
+                self.by_canon.setdefault((int(boro), canon), []).append(key)
 
     @staticmethod
     def available(con) -> bool:
@@ -55,6 +59,10 @@ class PadIndex:
         if hit and hit[1] and hit[1] != key:
             return hit[1]
         return None
+
+    def aliases_of(self, boro: int, canon: str) -> list[str]:
+        """Alias names of a NYS street name (used by the fuzzy step)."""
+        return self.by_canon.get((boro, canon), [])
 
     def range_match(self, boro: int, key: str, house: str) -> Candidate | None:
         hit = self.alias.get((boro, key))

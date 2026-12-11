@@ -100,6 +100,9 @@ that Geosupport uses. It needs no installer. With PAD, the tool:
 - Accepts NYC street-name aliases. For example, "FASHION AVENUE" is
   changed to the name that the NYS data uses ("7 AVENUE"). The row stays
   VALID, and the `reason` column shows the alias.
+- Fixes typos in alias names too. For example, "FASHON AVE" becomes
+  "7 AVENUE" (status FIXED). The tool uses an alias only in its own
+  borough.
 - Accepts a NYC house number that is not in the NYS data, if it is inside
   a PAD house-number range on the same street and the same side of the
   street. The `source` column shows "NYC PAD".
@@ -137,6 +140,10 @@ On a locked computer, ask your IT department to install it.
 
 ## For developers
 
+The tests run on GitHub Actions on Windows and Linux at each push to
+`main` and each pull request (`.github/workflows/tests.yml`). The
+accuracy tests run two times: without and with the PAD tables.
+
 ```
 pip install -r requirements.txt
 python sample/make_sample.py
@@ -166,5 +173,4 @@ tests/                       Unit tests and the accuracy test
 ## Planned next steps
 
 - Test the PAD loader with the current PAD release.
-- Use PAD aliases in the fuzzy step too (today a typo in an alias name, such as "FASHON AVE", is not matched to the alias).
 - Test with the real NYS file. Check the coverage in the counties that you use.
