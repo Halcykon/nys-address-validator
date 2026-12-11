@@ -12,7 +12,7 @@ import pandas as pd
 import streamlit as st
 
 from validator import nyc_geosupport
-from validator.choices import CHANGE_KINDS, CHOICES, apply_choice, change_mask, highlight, why_review
+from validator.choices import CHOICES, GROUPS, apply_choice, highlight, problem_group
 from validator.pipeline import FIELDS, guess_mapping, validate
 from validator.statewide_duckdb import StatewideMatcher
 
@@ -152,6 +152,7 @@ if st.button(f"Validate {total:,} rows", type="primary"):
         st.session_state.secs = time.time() - t0
         st.session_state.review_ids = list(res.index[res.status == "REVIEW"])
         st.session_state.review_pos = 0
+        st.session_state.pop("review_name", None)
         st.session_state.pop("xlsx", None)
         st.session_state.pop("csv", None)
 
@@ -200,6 +201,15 @@ tab_one, tab_bulk, tab_all = st.tabs(["👉 Review one by one", "⚡ Bulk choice
 # ---- one row at a time: the input and the matches side by side.
 with tab_one:
     ids = [i for i in st.session_state.get("review_ids", []) if i in res.index]
+    group_name = st.session_state.get("review_name")
+    if group_name:
+        n1, n2 = st.columns([3, 1])
+        n1.info(f"Reviewing the group: **{group_name}**")
+        if n2.button("Show all REVIEW rows"):
+            st.session_state.review_ids = list(res.index[res.status == "REVIEW"])
+            st.session_state.review_pos = 0
+            st.session_state.pop("review_name", None)
+            st.rerun()
     if not ids:
         st.success("No REVIEW rows.")
     else:
@@ -239,43 +249,54 @@ with tab_one:
             st.session_state.review_pos = pos + 1
             st.rerun()
 
-# ---- one choice for many rows.
+# ---- one choice for many rows: REVIEW rows in groups of the same problem.
 with tab_bulk:
     if pending.empty:
         st.success("No REVIEW rows left.")
     else:
-        st.caption("Filter the REVIEW rows, look at the examples, then apply one choice to all of them.")
-        why = why_review(pending.reason)
-        f1, f2, f3, f4 = st.columns(4)
-        sel_why = f1.multiselect("Why REVIEW", sorted(why.unique()), placeholder="All")
-        sel_kind = f2.multiselect("The fix changes", list(CHANGE_KINDS), placeholder="Anything",
-                                  help="Rows whose best match changes ALL of the selected parts")
-        min_conf = f3.slider("Lowest confidence", 0.0, 1.0, 0.0, 0.01)
-        files_ = sorted(pending.source_file.unique()) if "source_file" in pending else []
-        sel_file = f4.multiselect("Input file", files_, placeholder="All")
-        m = pending.confidence >= min_conf
-        if sel_why:
-            m &= why.isin(sel_why)
-        if sel_kind:
-            m &= change_mask(pending.reason, sel_kind)
+        if st.session_state.get("review_name"):
+            st.success(f"**{st.session_state.review_name}** are ready in the **👉 Review one by one** tab.")
+        st.caption("The REVIEW rows are in groups of the same kind of problem. "
+                   "For each group, accept the best match for all rows, keep all rows as entered, "
+                   "or open the rows one by one.")
+        with st.expander("Only part of the rows (optional)"):
+            g1, g2 = st.columns(2)
+            min_conf = g1.slider("Only rows with confidence of at least", 0.0, 1.0, 0.0, 0.01)
+            files_ = sorted(pending.source_file.unique()) if "source_file" in pending else []
+            sel_file = g2.multiselect("Only these input files", files_, placeholder="All files")
+        part = pending[pending.confidence >= min_conf]
         if sel_file:
-            m &= pending.source_file.isin(sel_file)
-        group = pending[m]
-        st.markdown(f"**{len(group):,} rows** match these filters.")
-        if len(group):
-            st.dataframe(group[["confidence", "input_address", "option_1", "reason"]].head(50),
-                         use_container_width=True, hide_index=True,
-                         column_config={k: LABELS.get(k, k) for k in ["input_address", "option_1", "reason"]}
-                         | {"confidence": st.column_config.ProgressColumn("Confidence", min_value=0, max_value=1)})
-            if len(group) > 50:
-                st.caption(f"The first 50 of {len(group):,} rows.")
-            bulk = st.radio("Choice for all these rows", ["Match 1", "Keep as entered", "Reject"], horizontal=True,
-                            format_func={"Match 1": "Use Match 1 (the best match)",
-                                         "Keep as entered": "Keep the address as entered",
-                                         "Reject": "Mark NOT FOUND"}.get)
-            if st.button(f"Apply to {len(group):,} rows", type="primary"):
-                changed(apply_choice(res, group.index, bulk))
-                st.rerun()
+            part = part[part.source_file.isin(sel_file)]
+        grp = problem_group(part.reason)
+        for gi, (name, help_) in enumerate(GROUPS):
+            rows = part[grp == name]
+            if rows.empty:
+                continue
+            with st.container(border=True):
+                h1, h2 = st.columns([3, 1])
+                h1.markdown(f"#### {name}")
+                h1.caption(help_)
+                h2.metric("Rows", f"{len(rows):,}")
+                ex = rows.iloc[0]
+                st.markdown(f"Example: `{ex['input_address']}` → {highlight(ex['option_1'], ex['input_address'])}")
+                k1, k2, k3, _ = st.columns([1.3, 1.2, 1, 2])
+                if k1.button(f"Accept Match 1 for all {len(rows):,}", key=f"acc-{gi}", type="primary"):
+                    changed(apply_choice(res, rows.index, "Match 1"))
+                    st.rerun()
+                if k2.button(f"Keep all {len(rows):,} as entered", key=f"keep-{gi}"):
+                    changed(apply_choice(res, rows.index, "Keep as entered"))
+                    st.rerun()
+                if k3.button("Review these", key=f"rev-{gi}"):
+                    st.session_state.review_ids = list(rows.index)
+                    st.session_state.review_pos = 0
+                    st.session_state.review_name = f"{name} ({len(rows):,} rows)"
+                    st.rerun()
+                with st.expander("See the first rows of this group"):
+                    st.dataframe(rows[["confidence", "input_address", "option_1", "reason"]].head(50),
+                                 use_container_width=True, hide_index=True,
+                                 column_config={k: LABELS[k] for k in ["input_address", "option_1", "reason"]}
+                                 | {"confidence": st.column_config.ProgressColumn(
+                                     "Confidence", min_value=0, max_value=1)})
 
 # ---- the full table, editable in the choice column.
 with tab_all:

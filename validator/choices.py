@@ -89,3 +89,41 @@ def highlight(line: str, original: str) -> str:
         core = _words(w)
         out.append(f"**{w}**" if core and not core <= have else w)
     return " ".join(out)
+
+
+# REVIEW rows in groups that need the same kind of decision. Each row is in
+# the first group whose test it passes. (name, help text)
+GROUPS = [
+    ("House number changed",
+     "The best match has another house number. Check these with care."),
+    ("Several possible matches",
+     "Two or more matches are almost equally good."),
+    ("Only the ZIP code differs",
+     "The street and house number match. The ZIP code in your file is different."),
+    ("Street name corrected",
+     "The street name in your file has a typo or another name for the street."),
+    ("City corrected",
+     "The city or town name in your file is different."),
+    ("Other",
+     "Low match score for another reason."),
+]
+
+
+def problem_group(reason: pd.Series) -> pd.Series:
+    """Name of the GROUPS entry for each REVIEW reason."""
+    r = reason.fillna("")
+    why = why_review(r)
+    street = r.str.contains(CHANGE_KINDS["street name"]) | r.str.contains("alias")
+    city = r.str.contains(CHANGE_KINDS["city"])
+    zip_ = r.str.contains(CHANGE_KINDS["ZIP"])
+    tests = [
+        why.eq("house number changed") | r.str.contains(r"house \S+ ->"),
+        why.eq("several close matches"),
+        zip_ & ~street & ~city,
+        street,
+        city,
+    ]
+    out = pd.Series(GROUPS[-1][0], index=reason.index)
+    for (name, _), t in reversed(list(zip(GROUPS, tests))):
+        out = out.mask(t, name)
+    return out

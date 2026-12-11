@@ -60,3 +60,16 @@ def test_highlight():
 def test_old_choice_names():
     res = frame()
     assert apply_choice(res, [0], "option 1") == 1 and res.loc[0, "choose"] == "Match 1"
+
+
+def test_problem_groups():
+    from validator.choices import problem_group
+    r = pd.Series(["house number changed: house 12 -> 21",
+                   "several close matches: street 'A' -> 'B'",
+                   "low match score: ZIP 11211 -> 11249",
+                   "low match score: street 'MAIM ST' -> 'MAIN ST'; ZIP 1 -> 2",
+                   "low match score: city 'ALBNY' -> 'ALBANY'",
+                   "low match score: "])
+    assert list(problem_group(r)) == ["House number changed", "Several possible matches",
+                                      "Only the ZIP code differs", "Street name corrected",
+                                      "City corrected", "Other"]
