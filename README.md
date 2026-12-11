@@ -30,8 +30,17 @@ The tool does not check apartment or unit numbers. It copies them to the output.
    1. Go to the NYS GIS Resource Hub, NYS Address Points page:
       https://gis.ny.gov/streets-addresses
       (About the data: https://gis.ny.gov/streets-addresses-faqs)
-   2. Download the statewide file as **CSV**. (You can also download only the counties that you need.)
+   2. The direct statewide download on that page is a file geodatabase
+      (.gdb), not a CSV. To get a **CSV**, open the "NYS Address Points"
+      dataset on the hub
+      (https://data.gis.ny.gov/datasets/dfa176b4cf284539812c05478dc028d2/about),
+      click **Download**, and select CSV. To download only the counties
+      that you need, apply a filter first
+      (https://gis.ny.gov/how-download-filtered-data-nys-gis-resource-hub).
    3. Drag the downloaded CSV file onto **Build Reference.bat**. This makes `data\ny_addresses.duckdb`. It can take several minutes.
+      If you have only the .gdb file: unzip it and drag the `.gdb` folder
+      onto **Build Reference.bat**. The first time, the build downloads the
+      DuckDB spatial extension, so it needs an internet connection.
 4. Close the black window and start **Start Validator.bat** again. The sidebar shows the new data and its date.
 
 If the build script cannot find the columns, it shows the column names. Then

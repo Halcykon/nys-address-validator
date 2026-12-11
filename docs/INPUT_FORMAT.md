@@ -103,18 +103,23 @@ correct every time.
 
 **Use exactly these names:** `house_number`, `street`, `unit`, `city`, `zip`, `state`.
 
-The guess uses **parts of names**. A different column can be selected
-if its name contains these words. Remove or rename such columns before
-you export:
+The guess uses **parts of names** for most fields. A different column
+can be selected if its name matches one of these rules. Remove or
+rename such columns before you export:
 
-| A column name that contains… | Can be taken as… | Examples to rename |
+| A column name that… | Can be taken as… | Examples to rename |
 |---|---|---|
-| `house`, `bldg`, `building_n` | house number | `household_id`, `bldg_type` |
-| `street`, `road` | street | `street_side`, `road_condition` |
-| `unit`, `apt`, `suite` | unit | `unit_price`, `aptitude` |
-| `city`, `town`, `borough`, `boro`, `municipal`, `place` | city | `place_of_birth`, `township_code` |
-| `zip`, `postal`, `postcode` | ZIP | `postal_flag` |
-| `address`, `addr`, `full`, `location` | full address (one column) | `full_name`, `location_id`, `email_address` |
+| contains `zip`, `postal`, or `postcode` | ZIP | `postal_flag` |
+| contains `unit`, `apt`, or `suite`, or is `address_2` | unit | `unit_price`, `aptitude` |
+| contains `house`, `bldg`, or `building_n`, or is `no`, `num`, `number`, `street_no`, or `street_number` | house number | `household_id`, `bldg_type` |
+| starts with `street` or `st_name`, contains `road`, or is `address_1` | street | `street_side`, `road_condition` |
+| contains `city`, `town`, `borough`, `municipal`, or `place`, or is `boro` | city | `place_of_birth`, `township_code` |
+| is `state` or `st` | state | |
+| contains `full`, `location`, or `address_line`, or is `address`, `full_address`, or `addr` | full address (one column) | `full_name`, `location_id` |
+
+The validator finds the fields in the order of this table. A column
+that is taken for one field is not used again. If the file has a street
+column, the full-address guess is not used.
 
 Names are compared without case. Spaces and punctuation count as `_`
 (`House Number` = `house_number`).
