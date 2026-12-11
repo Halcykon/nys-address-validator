@@ -46,13 +46,101 @@ def open_source(con: duckdb.DuckDBPyConnection, path: Path, layer: str | None) -
     ext = path.suffix.lower()
     p = str(path).replace("'", "''")
     if ext in (".csv", ".txt"):
-        con.execute(f"CREATE VIEW src AS SELECT * FROM read_csv_auto('{p}', all_varchar=true)")
+        # store_rejects: skip rows that break the CSV rules (for example a stray
+        # quote) and keep a record of them, instead of stopping the whole build.
+        # Set quote and escape: with store_rejects the sniffer can miss them.
+        con.execute(f"CREATE VIEW src AS SELECT * FROM read_csv_auto('{p}', all_varchar=true, "
+                    "quote='\"', escape='\"', store_rejects=true)")
     elif ext == ".parquet":
         con.execute(f"CREATE VIEW src AS SELECT * FROM read_parquet('{p}')")
     else:
         con.execute("INSTALL spatial; LOAD spatial;")
         lay = f", layer='{layer}'" if layer else ""
         con.execute(f"CREATE VIEW src AS SELECT * FROM ST_Read('{p}'{lay})")
+
+
+# Projected coordinates -> WGS84 lat/lon. NYS Address Points exports give x/y
+# in NAD83 / UTM zone 18N meters (EPSG:26918); some exports use Web Mercator.
+_UTM_K0, _A, _F = 0.9996, 6378137.0, 1 / 298.257222101
+_E2 = _F * (2 - _F)
+_EP2 = _E2 / (1 - _E2)
+_E1 = (1 - (1 - _E2) ** 0.5) / (1 + (1 - _E2) ** 0.5)
+
+
+def utm_to_latlon_sql(x: str, y: str, zone: int = 18) -> tuple[str, str]:
+    """SQL expressions (lat, lon) in degrees for UTM north x/y columns."""
+    lon0 = (zone - 1) * 6 - 180 + 3
+    mu = (f"(({y}) / {_UTM_K0} / ({_A} * (1 - {_E2}/4 - 3*{_E2}^2/64 - 5*{_E2}^3/256)))")
+    e1 = _E1
+    phi1 = (f"({mu} + ({3*e1/2 - 27*e1**3/32})*sin(2*{mu}) + ({21*e1**2/16 - 55*e1**4/32})*sin(4*{mu})"
+            f" + ({151*e1**3/96})*sin(6*{mu}) + ({1097*e1**4/512})*sin(8*{mu}))")
+    n1 = f"({_A} / sqrt(1 - {_E2}*sin({phi1})^2))"
+    t1 = f"(tan({phi1})^2)"
+    c1 = f"({_EP2}*cos({phi1})^2)"
+    r1 = f"({_A}*(1 - {_E2}) / pow(1 - {_E2}*sin({phi1})^2, 1.5))"
+    d = f"((({x}) - 500000) / ({n1}*{_UTM_K0}))"
+    lat = (f"degrees({phi1} - ({n1}*tan({phi1})/{r1}) * ({d}^2/2"
+           f" - (5 + 3*{t1} + 10*{c1} - 4*{c1}^2 - 9*{_EP2})*{d}^4/24"
+           f" + (61 + 90*{t1} + 298*{c1} + 45*{t1}^2 - 252*{_EP2} - 3*{c1}^2)*{d}^6/720))")
+    lon = (f"({lon0} + degrees(({d} - (1 + 2*{t1} + {c1})*{d}^3/6"
+           f" + (5 - 2*{c1} + 28*{t1} - 3*{c1}^2 + 8*{_EP2} + 24*{t1}^2)*{d}^5/120) / cos({phi1})))")
+    return lat, lon
+
+
+def mercator_to_latlon_sql(x: str, y: str) -> tuple[str, str]:
+    lat = f"degrees(2*atan(exp(({y}) / {_A})) - pi()/2)"
+    lon = f"degrees(({x}) / {_A})"
+    return lat, lon
+
+
+def fix_coordinates(con: duckdb.DuckDBPyConnection) -> None:
+    """Convert stage.lat/lon in place when they are projected meters."""
+    row = con.execute("""SELECT median(lat), median(lon) FROM stage
+                         WHERE lat IS NOT NULL AND lon IS NOT NULL""").fetchone()
+    y, x = row if row else (None, None)
+    if y is None:
+        return
+    if -90 <= y <= 90 and -180 <= x <= 180:
+        return
+    if 100_000 <= x <= 900_000 and 4_000_000 <= y <= 5_500_000:
+        print("  x/y are UTM zone 18N meters (NAD83). Converting to latitude/longitude.")
+        lat, lon = utm_to_latlon_sql("lon", "lat")
+    elif -9_000_000 <= x <= -7_500_000 and 4_500_000 <= y <= 5_700_000:
+        print("  x/y are Web Mercator meters. Converting to latitude/longitude.")
+        lat, lon = mercator_to_latlon_sql("lon", "lat")
+    else:
+        print(f"  WARNING: unknown coordinate system (median x={x}, y={y}). Latitude/longitude left empty.")
+        con.execute("UPDATE stage SET lat = NULL, lon = NULL")
+        return
+    con.execute(f"UPDATE stage SET lat = {lat}, lon = {lon}")
+
+
+def count_csv_rows(path: Path) -> int:
+    """Number of data lines in a CSV file (newlines minus the header)."""
+    n, last = 0, b"\n"
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 24):
+            n += chunk.count(b"\n")
+            last = chunk[-1:]
+    if last != b"\n":
+        n += 1
+    return max(n - 1, 0)
+
+
+def report_rejects(con: duckdb.DuckDBPyConnection, src: Path, rows_read: int) -> None:
+    try:
+        rej = con.execute("""SELECT line, error_type, csv_line FROM reject_errors
+                             ORDER BY line LIMIT 5""").fetchall()
+    except duckdb.Error:
+        return
+    total = count_csv_rows(src)
+    skipped = max(total - rows_read, len(rej))
+    if not skipped:
+        return
+    print(f"  WARNING: skipped {skipped:,} of {total:,} rows that are not valid CSV"
+          " (for example, a stray quote character). Examples:")
+    for line, err, text in rej:
+        print(f"    line {line} ({err}): {(text or '').strip().splitlines()[0][:150] if text and text.strip() else ''}")
 
 
 def detect(cols: list[str], overrides: dict[str, str]) -> dict[str, str | None]:
@@ -113,6 +201,10 @@ def build(src: Path, out: Path, overrides: dict[str, str], layer: str | None = N
             TRY_CAST({lon_sql} AS DOUBLE) AS lon
         FROM src
     """)
+    rows_read = con.execute("SELECT count(*) FROM stage").fetchone()[0]
+    if src.suffix.lower() in (".csv", ".txt"):
+        report_rejects(con, src, rows_read)
+    fix_coordinates(con)
 
     # Normalize each distinct value once in Python (same code as the app).
     def keymap(col: str, fn, name: str) -> None:

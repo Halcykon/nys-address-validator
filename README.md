@@ -43,6 +43,11 @@ The tool does not check apartment or unit numbers. It copies them to the output.
       DuckDB spatial extension, so it needs an internet connection.
 4. Close the black window and start **Start Validator.bat** again. The sidebar shows the new data and its date.
 
+If some rows in the CSV file are damaged (for example, a stray quote character),
+the build skips them and shows how many it skipped, with examples. If the file
+has x/y coordinates in meters (UTM zone 18N or Web Mercator), the build changes
+them to latitude and longitude.
+
 If the build script cannot find the columns, it shows the column names. Then
 give the names yourself, for example:
 
