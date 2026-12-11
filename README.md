@@ -9,6 +9,18 @@ A local tool that checks New York State addresses in CSV files.
 
 All work stays on your computer. The tool does not send data to the internet.
 
+## Tested data versions
+
+This tool is tested only with the data releases below. The NYS and NYC
+offices can change the file layout, the column names, or the download
+links in a new release. If you use a newer release and the build or the
+results look wrong, compare it with these releases first.
+
+| Data | Release tested | Size |
+|---|---|---|
+| NYS Address Points CSV (`NYS_Address_Points_1697399394052367701.csv`) | downloaded 2026-12-11 | 5,626,480 records, 62 columns, x/y in UTM 18N |
+| NYC PAD (`bobaadr.txt`, `snd26Ccow.txt`) | 26C, downloaded 2026-12-11 | 1,325,025 address rows, 121,069 street names |
+
 ## What "VALID" means
 
 VALID means that the address is in the official New York State address point
