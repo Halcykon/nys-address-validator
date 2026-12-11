@@ -51,7 +51,7 @@ def apply_choice(res: pd.DataFrame, idx, choice: str) -> int:
         res.loc[idx, "status"] = "KEPT"
         res.loc[idx, "reason"] = "kept by user"
     else:
-        res.loc[idx, "status"] = "NOT_FOUND"
+        res.loc[idx, "status"] = "REJECTED"
         res.loc[idx, "reason"] = "rejected by user"
     res.loc[idx, "choose"] = choice
     return len(idx)
@@ -96,6 +96,8 @@ def highlight(line: str, original: str) -> str:
 GROUPS = [
     ("House number changed",
      "The best match has another house number. Check these with care."),
+    ("Sounds like another street",
+     "No street with a similar spelling, but one that sounds the same. Check these with care."),
     ("Several possible matches",
      "Two or more matches are almost equally good."),
     ("Only the ZIP code differs",
@@ -118,6 +120,7 @@ def problem_group(reason: pd.Series) -> pd.Series:
     zip_ = r.str.contains(CHANGE_KINDS["ZIP"])
     tests = [
         why.eq("house number changed") | r.str.contains(r"house \S+ ->"),
+        r.str.contains("(sounds like)", regex=False),
         why.eq("several close matches"),
         zip_ & ~street & ~city,
         street,

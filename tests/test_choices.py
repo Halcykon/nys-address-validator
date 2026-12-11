@@ -39,7 +39,7 @@ def test_keep_and_reject():
     res = frame()
     apply_choice(res, [0], "Keep as entered")
     apply_choice(res, [1, 2], "Reject")
-    assert list(res.status) == ["KEPT", "NOT_FOUND", "NOT_FOUND"]
+    assert list(res.status) == ["KEPT", "REJECTED", "REJECTED"]
     assert list(res.choose) == ["Keep as entered", "Reject", "Reject"]
 
 

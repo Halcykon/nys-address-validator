@@ -19,7 +19,7 @@ from validator.statewide_duckdb import StatewideMatcher
 ROOT = Path(__file__).parent
 DB_MAIN = ROOT / "data" / "ny_addresses.duckdb"
 DB_SAMPLE = ROOT / "data" / "sample.duckdb"
-STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "NOT_FOUND", "EMPTY"]
+STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "EMPTY"]
 
 st.set_page_config(page_title="NY Address Validator", page_icon="📍", layout="wide")
 
@@ -83,7 +83,8 @@ with st.sidebar:
 # ---------------------------------------------------------------- main
 st.title("📍 NY Address Validator")
 st.write("Drop CSV files. The tool marks each address as **VALID**, **FIXED**, "
-         "**REVIEW** (you choose), or **NOT_FOUND**. All work stays on this computer.")
+         "**REVIEW** (you choose), **HOUSE_NOT_FOUND**, **NO_SUCH_STREET**, or **INCOMPLETE**. "
+         "All work stays on this computer.")
 
 files = st.file_uploader("CSV files", type=["csv", "txt"], accept_multiple_files=True)
 if not files:
@@ -164,9 +165,23 @@ st.caption(f"Done in {st.session_state.secs:.1f} s")
 
 # Summary cards.
 counts = res.status.value_counts()
-cards = st.columns(len(STATUS_ORDER) + 1)
-for c, s_ in zip(cards, STATUS_ORDER + ["KEPT"]):
-    c.metric(s_, f"{counts.get(s_, 0):,}")
+HELP = {
+    "VALID": "The address is in the reference data as it is.",
+    "FIXED": "The tool corrected the address. The reason column tells what changed.",
+    "REVIEW": "Possible matches, but you must choose.",
+    "HOUSE_NOT_FOUND": "The street exists, but this house number is not in the data. "
+                       "It can be real (for example, a new building).",
+    "NO_SUCH_STREET": "No street with this name, or a similar name, in this ZIP or city. "
+                      "Most likely a bad address.",
+    "INCOMPLETE": "No house number, no street, or no ZIP and no city.",
+    "EMPTY": "The row has no address.",
+}
+row1 = ["VALID", "FIXED", "REVIEW"] + [s_ for s_ in ("KEPT", "REJECTED") if counts.get(s_, 0)]
+row2 = ["HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "EMPTY"] + (
+    ["NOT_FOUND"] if counts.get("NOT_FOUND", 0) else [])
+for row_ in (row1, row2):
+    for c, s_ in zip(st.columns(max(len(row1), len(row2))), row_):
+        c.metric(s_.replace("_", " "), f"{counts.get(s_, 0):,}", help=HELP.get(s_))
 
 # Friendly names for the result columns (the downloaded file keeps the
 # short names, so other tools can read it).
@@ -233,7 +248,7 @@ with tab_one:
                     opts.append(f"Match {k}")
                     labels.append(f"Match {k}: {highlight(line, row['input_address'])}")
             opts += ["Keep as entered", "Reject"]
-            labels += ["Keep my address as entered", "None of these: mark NOT FOUND"]
+            labels += ["Keep my address as entered", "None of these: mark REJECTED"]
             current = row["choose"] if row["choose"] in opts else opts[0]
             pick = st.radio("Choice", opts, index=opts.index(current), key=f"pick-{idx}",
                             format_func=lambda o: labels[opts.index(o)], label_visibility="collapsed")
@@ -300,7 +315,8 @@ with tab_bulk:
 
 # ---- the full table, editable in the choice column.
 with tab_all:
-    show = st.multiselect("Show status", STATUS_ORDER + ["KEPT"], default=["FIXED", "REVIEW", "NOT_FOUND"])
+    show = st.multiselect("Show status", STATUS_ORDER + ["KEPT", "REJECTED", "NOT_FOUND"],
+                          default=["FIXED", "REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET"])
     view = res[res.status.isin(show)]
     key_cols = ["choose", "status", "confidence", "input_address", "std_address", "reason",
                 "option_1", "option_2", "option_3", "source_file"]
@@ -342,7 +358,7 @@ if "xlsx" not in st.session_state:
             xbuf = io.BytesIO()
             with pd.ExcelWriter(xbuf, engine="openpyxl") as xw:
                 res.to_excel(xw, index=False, sheet_name="All")
-                for s_ in ["REVIEW", "NOT_FOUND"]:
+                for s_ in ["REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE"]:
                     part = res[res.status == s_]
                     if len(part):
                         part.to_excel(xw, index=False, sheet_name=s_)

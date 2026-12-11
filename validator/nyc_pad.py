@@ -67,6 +67,18 @@ class PadIndex:
         """Alias names of a NYS street name (used by the fuzzy step)."""
         return self.by_canon.get((boro, canon), [])
 
+    def sounds_like(self, boro: int, key: str) -> list[str]:
+        """PAD street names of the borough that sound like key."""
+        from .statewide_duckdb import _phonetic, sounds_alike  # no import loop at load time
+        if not hasattr(self, "_phon"):
+            self._phon: dict[int, dict[str, list[str]]] = {}
+        if boro not in self._phon:
+            idx: dict[str, list[str]] = {}
+            for n in self.names.get(boro, []):
+                idx.setdefault(_phonetic(n), []).append(n)
+            self._phon[boro] = idx
+        return sorted(n for n in self._phon[boro].get(_phonetic(key), []) if sounds_alike(key, n))
+
     def group(self, boro: int, key: str) -> str | None:
         hit = self.alias.get((boro, key))
         return hit[0] if hit else None

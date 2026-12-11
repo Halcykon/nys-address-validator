@@ -5,7 +5,17 @@ A local tool that checks New York State addresses in CSV files.
 - It marks each address **VALID** (the address is in the official data).
 - It fixes typos and format errors when one fix is clear (**FIXED**).
 - It shows up to 3 options when the fix is not clear (**REVIEW**). You choose.
-- It marks the address **NOT_FOUND** when it finds no good match.
+- It marks a street name that only sounds like a real street ("Lucaut Ln"
+  for "Lookout Ln") as **REVIEW**. It never fixes these automatically.
+- When it finds no good match, it tells you why:
+  - **HOUSE_NOT_FOUND**: the street exists, but the house number is not in
+    the data. The address can be real (for example, a new building).
+  - **NO_SUCH_STREET**: no street with that name, or a similar name, in that
+    ZIP or city. This is most likely a bad address.
+  - **INCOMPLETE**: no house number, no street, or no ZIP and no city.
+
+The tool cannot say if an address gets mail. Only USPS can say that. The
+NYS data has no PO boxes, and it does not have all new buildings.
 
 All work stays on your computer. The tool does not send data to the internet.
 
@@ -92,8 +102,11 @@ Start Validator.bat also installs the packages again when one of them is missing
 2. Drag one or more CSV files into the drop zone.
 3. Check the column selections. The tool guesses them from the header names.
 4. Click **Validate**.
-5. Examine the FIXED, REVIEW, and NOT_FOUND rows. For REVIEW rows, select an option in the **Choose** column. Then click **Apply my choices**.
-6. Click **Download CSV** or **Download Excel**. The Excel file has separate sheets for REVIEW and NOT_FOUND rows.
+5. Make a choice for the REVIEW rows in one of the three tabs:
+   - **Review one by one**: your address is next to Match 1-3. Select one, then click **Save and next**.
+   - **Bulk choices**: the REVIEW rows are in groups of the same problem. Accept Match 1 for a whole group, keep a whole group as entered, or click **Review these**.
+   - **All rows (table)**: select a value in the **✏️ Your choice** column, then click **Save my choices**.
+6. Click **Download CSV**, or **Prepare Excel file** and then **Download Excel**. The Excel file has separate sheets for REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, and INCOMPLETE rows.
 
 ## Best input format
 
@@ -117,7 +130,8 @@ The tool keeps all your columns and adds these columns:
 
 | Column | Meaning |
 |---|---|
-| `status` | VALID, FIXED, REVIEW, NOT_FOUND, or EMPTY |
+| `status` | VALID, FIXED, REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, INCOMPLETE, or EMPTY. After your choices also KEPT or REJECTED |
+| `input_address` | Your address on one line, as it is in your file |
 | `confidence` | 0 to 1 |
 | `std_house`, `std_street`, `std_unit`, `std_city`, `std_state`, `std_zip` | The standardized (corrected) address parts |
 | `std_address` | The standardized address on one line |

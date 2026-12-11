@@ -15,11 +15,15 @@ from pathlib import Path
 
 import duckdb
 import pandas as pd
+from functools import lru_cache
+
+import jellyfish
 from rapidfuzz import fuzz, process
 from rapidfuzz.distance import JaroWinkler, Levenshtein
 
-from .classify import FIXED, NOT_FOUND, REVIEW, VALID, Candidate, Result, decide
-from .normalize import Address, street_base, street_key
+from .classify import (FIXED, NOT_FOUND, REASON_NO_HOUSE, REVIEW, VALID, Candidate, Result,
+                       decide)
+from .normalize import SUFFIXES, Address, street_base, street_key
 from .nyc_pad import PadIndex
 from .router import borough_for
 
@@ -49,6 +53,34 @@ def _street_score(a: str, b: str) -> float:
     if da != db:
         score = min(score, 0.85)
     return score
+
+
+SOUNDS_LIKE_SCORE = 0.85  # below AUTO_FIX_MIN: a sound-alike match is always REVIEW
+SOUNDS_LIKE = "(sounds like)"
+
+
+@lru_cache(maxsize=200_000)
+def _phonetic(key: str) -> str:
+    """Sound code of a street name without its suffix: 'SAPRROW DR' -> 'SPR'.
+
+    Numbers stay as they are, so 'W 42 ST' never sounds like 'W 24 ST'.
+    """
+    base = street_base(key)
+    return " ".join(t if any(ch.isdigit() for ch in t) else jellyfish.metaphone(t)
+                    for t in base.split())
+
+
+def _suffix(key: str) -> str:
+    toks = key.split()
+    return toks[-1] if len(toks) > 1 and toks[-1] in SUFFIXES.values() else ""
+
+
+def sounds_alike(a: str, b: str) -> bool:
+    """Same sound code, and no conflict in the suffix ('ST' vs 'AVE')."""
+    if a == b or not _phonetic(a) or _phonetic(a) != _phonetic(b):
+        return False
+    sa, sb = _suffix(a), _suffix(b)
+    return not (sa and sb and sa != sb)
 
 
 def _house_variants(h: str, known: list[str]) -> list[str]:
@@ -222,6 +254,17 @@ class StatewideMatcher:
                             ch.append(f"street '{a.street}' -> '{rec[2]}'")
                         add(rec, top[0][0] * 0.9, ch, house_exact=False)
 
+        # Step 6: no similar spelling, but a street in the same ZIP / city
+        # sounds the same ("RANDELL" / "RANDALL", "KATHERINE" / "CATHERINE").
+        # Always REVIEW: the score is below the auto-fix level.
+        if not cands and pool:
+            alike = sorted(s_ for s_ in pool if sounds_alike(sk, s_))[:8]
+            if alike:
+                ph = ",".join("?" * len(alike))
+                for rec in self._rows(f"house = ? AND street_key IN ({ph}) AND (zip = ? OR city_key = ?)",
+                                      [h, *alike, z, city_pool_key]):
+                    add(rec, SOUNDS_LIKE_SCORE, [f"street '{a.street}' -> '{rec[2]}' {SOUNDS_LIKE}"])
+
         if city_pool_key != c and cands:
             for cd in cands:
                 cd.changes.append(f"city '{a.city}' -> '{cd.city}'")
@@ -229,8 +272,7 @@ class StatewideMatcher:
 
         if not cands:
             if top and top[0][0] >= 0.95:
-                return Result(NOT_FOUND, 0, None, [], SOURCE,
-                              "street found, but house number not in reference data")
+                return Result(NOT_FOUND, 0, None, [], SOURCE, REASON_NO_HOUSE)
             return Result(NOT_FOUND, 0, None, [], SOURCE, "no similar street in this ZIP/city")
         return decide(cands, SOURCE, "")
 
@@ -294,6 +336,9 @@ class StatewideMatcher:
                 # Keep a REVIEW from the NYS data unless PAD gives a sure fix.
                 if r.status == NOT_FOUND or res.status == FIXED:
                     return res
+            if r.status == NOT_FOUND and self.pad.group(boro, a.street_key) and a.house_key:
+                # The NYS data has (almost) no NYC streets, but PAD knows this one.
+                return Result(NOT_FOUND, 0, None, [], "NYC PAD", REASON_NO_HOUSE)
         return r
 
     def _pad_fuzzy(self, a: Address, boro: int, skip_grp: str | None = None) -> list[Candidate]:
@@ -314,13 +359,20 @@ class StatewideMatcher:
             g = self.pad.group(boro, name)
             if sc >= 0.80 and g and g != skip_grp and sc > best_by_grp.get(g, (0.0, ""))[0]:
                 best_by_grp[g] = (sc, name)
+        if not best_by_grp:
+            # No similar spelling: try names that sound the same (REVIEW only).
+            for name in self.pad.sounds_like(boro, a.street_key)[:8]:
+                g = self.pad.group(boro, name)
+                if g and g != skip_grp and g not in best_by_grp:
+                    best_by_grp[g] = (SOUNDS_LIKE_SCORE, name)
         cands = []
         for sc, name in sorted(best_by_grp.values(), reverse=True)[:8]:
             c = self.pad.range_match(boro, name, a.house_key, a.zip_key)
             if not c:
                 continue
             c.score = sc
-            c.changes.append(f"street '{a.street}' -> '{c.street}'")
+            c.changes.append(f"street '{a.street}' -> '{c.street}'"
+                             + (f" {SOUNDS_LIKE}" if sc == SOUNDS_LIKE_SCORE else ""))
             if a.zip_key and c.zip and a.zip_key != c.zip:
                 c.changes.append(f"ZIP {a.zip_key} -> {c.zip}")
                 c.score -= 0.02

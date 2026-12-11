@@ -8,6 +8,28 @@ FIXED = "FIXED"
 REVIEW = "REVIEW"
 NOT_FOUND = "NOT_FOUND"
 EMPTY = "EMPTY"
+# NOT_FOUND is split by its reason, so that the user can see which rows are
+# bad addresses and which are only missing from the reference data.
+INCOMPLETE = "INCOMPLETE"            # no house number, street, or ZIP/city
+NO_SUCH_STREET = "NO_SUCH_STREET"    # no street with that (or a similar) name there
+HOUSE_NOT_FOUND = "HOUSE_NOT_FOUND"  # street exists, house number not in the data
+REJECTED = "REJECTED"                # the user rejected all matches
+
+REASON_INCOMPLETE = ("no street name", "no house number", "no ZIP or city")
+REASON_NO_STREET = ("no similar street in this ZIP/city", "ZIP and city not found in reference data")
+REASON_NO_HOUSE = "street found, but house number not in reference data"
+
+
+def split_not_found(reason: str) -> str:
+    """The detailed status for a NOT_FOUND result, from its reason."""
+    r = (reason or "").split(";")[0].strip()
+    if r in REASON_INCOMPLETE:
+        return INCOMPLETE
+    if r in REASON_NO_STREET:
+        return NO_SUCH_STREET
+    if r == REASON_NO_HOUSE:
+        return HOUSE_NOT_FOUND
+    return NOT_FOUND
 
 # A fix is applied automatically only if it is strong AND clearly better
 # than the next candidate. Everything else goes to REVIEW. These numbers

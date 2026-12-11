@@ -140,3 +140,25 @@ def test_street_typo_found_in_pad_names(snd_matcher):
     assert o.std_street == "WEST 44 STREET"
     # A typo is never accepted if the house number is not in a PAD range.
     assert one(snd_matcher, "530", "Hells Kitchn St", "New York", "10036").status not in ("VALID", "FIXED")
+
+
+def test_not_found_is_split(matcher):
+    assert one(matcher, "", "State St", "Albany", "12207").status == "INCOMPLETE"
+    assert one(matcher, "99999", "State St", "Albany", "12207").status == "HOUSE_NOT_FOUND"
+    assert one(matcher, "12", "Qwxzy Rd", "Albany", "12207").status == "NO_SUCH_STREET"
+    assert one(matcher, "12", "State St", "", "").status == "INCOMPLETE"
+
+
+def test_sounds_alike():
+    from validator.statewide_duckdb import sounds_alike
+    assert sounds_alike("LUCAUT LN", "LOOKOUT LN")
+    assert sounds_alike("CATHRYN AVE", "KATHERINE AVE")
+    assert not sounds_alike("STATE AVE", "STATE ST")      # different suffix
+    assert not sounds_alike("W 42 ST", "W 24 ST")         # numbers never change
+
+
+def test_sounds_like_is_only_review(matcher):
+    h = _ref_house("STATE", "12207")
+    o = one(matcher, h, "Staight St", "Albany", "12207")
+    assert o.status == "REVIEW"
+    assert o.option_1.startswith(f"{h} STATE")
