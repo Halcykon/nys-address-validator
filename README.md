@@ -1,0 +1,132 @@
+# NY Address Validator
+
+A local tool that checks New York State addresses in CSV files.
+
+- It marks each address **VALID** (the address is in the official data).
+- It fixes typos and format errors when one fix is clear (**FIXED**).
+- It shows up to 3 options when the fix is not clear (**REVIEW**). You choose.
+- It marks the address **NOT_FOUND** when it finds no good match.
+
+All work stays on your computer. The tool does not send data to the internet.
+
+## What "VALID" means
+
+VALID means that the address is in the official New York State address point
+data (NYS SAM). VALID does not mean that USPS can deliver mail to the address.
+The tool does not check apartment or unit numbers. It copies them to the output.
+
+## Requirements
+
+- Windows 10 or 11.
+- Python 3.10 or newer from python.org. Select "Install for current user". You do not need admin rights.
+- About 2 GB of free disk space for the statewide data.
+- Admin rights are NOT necessary.
+
+## Setup (one time)
+
+1. Copy this folder to your computer, for example to `C:\Users\<you>\ny-address-validator`.
+2. Double-click **Start Validator.bat**. On the first start, it installs the Python packages into the `.venv` folder (1-2 minutes). Then your browser opens the tool. The tool uses a small **synthetic** sample database until you do step 3.
+3. Get the real statewide data:
+   1. Go to the NYS GIS Resource Hub (gis.ny.gov → Streets and Addresses → NYS Address Points).
+   2. Download the statewide file as **CSV**. (You can also download only the counties that you need.)
+   3. Drag the downloaded CSV file onto **Build Reference.bat**. This makes `data\ny_addresses.duckdb`. It can take several minutes.
+4. Close the black window and start **Start Validator.bat** again. The sidebar shows the new data and its date.
+
+If the build script cannot find the columns, it shows the column names. Then
+give the names yourself, for example:
+
+```
+.venv\Scripts\python.exe scripts\build_reference.py file.csv --map house=AddressNumber --map zip=ZipCode
+```
+
+Update the data each quarter: do step 3 again.
+
+## How to use
+
+1. Double-click **Start Validator.bat**.
+2. Drag one or more CSV files into the drop zone.
+3. Check the column selections. The tool guesses them from the header names.
+4. Click **Validate**.
+5. Examine the FIXED, REVIEW, and NOT_FOUND rows. For REVIEW rows, select an option in the **Choose** column. Then click **Apply my choices**.
+6. Click **Download CSV** or **Download Excel**. The Excel file has separate sheets for REVIEW and NOT_FOUND rows.
+
+## Best input format
+
+Use split columns if you can. They give the best results:
+
+| house_number | street | apt | city | zip |
+|---|---|---|---|---|
+| 123 | Main St | 4B | Albany | 12207 |
+
+One full-address column also works ("123 Main St Apt 4B, Albany NY 12207").
+Keep ZIP codes as text, so that Excel does not remove leading zeros.
+
+## Output columns
+
+The tool keeps all your columns and adds these columns:
+
+| Column | Meaning |
+|---|---|
+| `status` | VALID, FIXED, REVIEW, NOT_FOUND, or EMPTY |
+| `confidence` | 0 to 1 |
+| `std_house`, `std_street`, `std_unit`, `std_city`, `std_state`, `std_zip` | The standardized (corrected) address parts |
+| `std_address` | The standardized address on one line |
+| `county`, `latitude`, `longitude` | From the reference data |
+| `bbl`, `bin` | NYC tax lot and building numbers (only with Geosupport) |
+| `source` | The data that made the match |
+| `reason` | What the tool changed, or why it did not find a match |
+| `option_1` .. `option_3` | The candidates for REVIEW rows |
+
+## How the tool decides
+
+1. Exact match of house number + street + ZIP → VALID.
+2. Exact house + street + city, but a different ZIP → FIXED (ZIP corrected).
+3. Similar street name in the same ZIP or city, and the house number exists on that street → FIXED if the match is strong and clearly better than the next match. Otherwise REVIEW.
+4. The street is correct, but the house number is one typo from a known number → REVIEW only. The tool never changes a house number automatically.
+5. Two real streets with different suffixes ("State St" and "State Ave") → REVIEW only.
+6. Numbered streets with different numbers ("W 42 St" and "W 24 St") → never FIXED.
+
+A wrong automatic fix is worse than a REVIEW row, so the rules are strict.
+On the synthetic test set: 95% of typo rows are fixed automatically, and 0 rows are fixed wrongly.
+
+## NYC Geosupport (optional)
+
+NYC rows use the NYS address point data, so Geosupport is not necessary.
+If your IT department installs NYC Planning's **Geosupport Desktop Edition**
+(64-bit) and you run `.venv\Scripts\python.exe -m pip install python-geosupport`,
+the sidebar shows a toggle. Geosupport adds street-name aliases, BBL, and BIN
+for NYC addresses.
+
+Geosupport needs an installer with admin rights, because it writes to
+Program Files and sets system environment variables (`GEOFILES`, `PATH`).
+On a locked computer, ask your IT department to install it.
+
+## For developers
+
+```
+pip install -r requirements.txt
+python sample/make_sample.py
+python scripts/build_reference.py sample/sample_reference.csv --out data/sample.duckdb
+python -m pytest -q
+streamlit run app.py
+```
+
+Project layout:
+
+```
+app.py                       Streamlit page
+validator/normalize.py       Parse and normalize addresses (USPS abbreviations)
+validator/router.py          NYC borough or not
+validator/statewide_duckdb.py  Exact and fuzzy match against DuckDB
+validator/nyc_geosupport.py  Optional Geosupport path
+validator/classify.py        Scores -> status rules
+validator/pipeline.py        Column mapping and output table
+scripts/build_reference.py   Builds the DuckDB file from the NYS file
+sample/                      Synthetic sample data (not real records)
+tests/                       Unit tests and the accuracy test
+```
+
+## Planned next steps
+
+- Add NYC Planning's PAD file (Property Address Directory) as a DuckDB table. It gives NYC street-name aliases and house-number ranges without Geosupport.
+- Test with the real NYS file. Check the coverage in the counties that you use.

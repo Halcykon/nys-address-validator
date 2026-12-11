@@ -1,0 +1,229 @@
+"""Match addresses against the NYS address point table in DuckDB.
+
+Order of steps for each address:
+  1. Exact (house, street, ZIP)                -> VALID         (bulk SQL)
+  2. Exact (house, street, city), ZIP differs  -> FIXED ZIP     (bulk SQL)
+  3. Exact (house, street), same 3-digit ZIP   -> FIXED ZIP
+  4. Fuzzy street inside the ZIP or city, house number must exist
+  5. Same street, house number one edit away   -> REVIEW only
+"""
+from __future__ import annotations
+
+from collections import defaultdict
+from pathlib import Path
+
+import duckdb
+import pandas as pd
+from rapidfuzz import fuzz, process
+from rapidfuzz.distance import JaroWinkler, Levenshtein
+
+from .classify import NOT_FOUND, VALID, Candidate, Result, decide
+from .normalize import Address, street_base
+
+SOURCE = "NYS address points"
+
+
+def _street_score(a: str, b: str) -> float:
+    """Similarity of two street keys, 0..1."""
+    if a == b:
+        return 1.0
+    jw = JaroWinkler.normalized_similarity(a, b)
+    tok = fuzz.token_sort_ratio(a, b) / 100.0
+    score = max(jw, tok)
+    ba, bb = street_base(a), street_base(b)
+    if ba == bb:
+        if ba == a:
+            # Input has no suffix ("MAIN" vs "MAIN ST"): safe to add it.
+            score = max(score, 0.96)
+        else:
+            # Both have a suffix and they differ ("STATE ST" vs "STATE AVE").
+            # These are usually two real streets: never auto-fix.
+            score = min(max(score, 0.88), 0.90)
+    # Numbered streets: "W 42 ST" vs "W 24 ST" look alike as text but are
+    # different streets. Never let a digit change score high.
+    da = [t for t in a.split() if t.isdigit()]
+    db = [t for t in b.split() if t.isdigit()]
+    if da != db:
+        score = min(score, 0.85)
+    return score
+
+
+def _house_variants(h: str, known: list[str]) -> list[str]:
+    """Known house numbers one typo away from h (edit or swap)."""
+    out = []
+    for k in known:
+        if k == h:
+            continue
+        if Levenshtein.distance(h, k) == 1:
+            out.append(k)
+        elif len(h) == len(k) and sorted(h) == sorted(k) and sum(x != y for x, y in zip(h, k)) == 2:
+            out.append(k)  # two digits swapped: 1243 -> 1234
+    return out
+
+
+class StatewideMatcher:
+    def __init__(self, db_path: str | Path):
+        self.db_path = str(db_path)
+        self.con = duckdb.connect(self.db_path, read_only=True)
+        self.meta = dict(self.con.execute("SELECT key, value FROM meta").fetchall())
+        self._load_streets()
+
+    def _load_streets(self) -> None:
+        self.by_zip: dict[str, list[str]] = defaultdict(list)
+        self.by_city: dict[str, list[str]] = defaultdict(list)
+        rows = self.con.execute("SELECT street_key, zip, city_key FROM streets").fetchall()
+        zs, cs = defaultdict(set), defaultdict(set)
+        for sk, z, c in rows:
+            if z:
+                zs[z].add(sk)
+            if c:
+                cs[c].add(sk)
+        self.by_zip = {k: sorted(v) for k, v in zs.items()}
+        self.by_city = {k: sorted(v) for k, v in cs.items()}
+        self.cities = sorted(self.by_city)
+
+    # ------------------------------------------------------------------ bulk
+    def exact_bulk(self, addrs: list[Address]) -> dict[int, Result]:
+        """Steps 1 and 2 for all rows in two SQL joins."""
+        df = pd.DataFrame({
+            "i": range(len(addrs)),
+            "house": [a.house_key for a in addrs],
+            "street_key": [a.street_key for a in addrs],
+            "zip": [a.zip_key for a in addrs],
+            "city_key": [a.city_key for a in addrs],
+        })
+        self.con.register("inp", df)
+        try:
+            q = """
+                SELECT i.i, r.house, r.street_display, r.city_display, r.zip, r.county,
+                       r.lat, r.lon, i.city_key <> r.city_key AS city_diff, {step} AS step
+                FROM inp i JOIN addresses r
+                  ON r.house = i.house AND r.street_key = i.street_key AND {cond}
+            """
+            rows = self.con.execute(
+                q.format(step=1, cond="r.zip = i.zip")
+                + " UNION ALL "
+                + q.format(step=2, cond="r.city_key = i.city_key AND i.city_key <> '' AND r.zip <> i.zip")
+            ).fetchall()
+        finally:
+            self.con.unregister("inp")
+
+        out: dict[int, Result] = {}
+        step2: dict[int, list] = defaultdict(list)
+        for i, h, st, city, z, county, lat, lon, city_diff, step in rows:
+            if step == 1 and i not in out:
+                c = Candidate(1.0, h, st, city, z, county, lat, lon,
+                              ["city standardized"] if city_diff else [])
+                out[i] = Result(VALID, 1.0, c, [c], SOURCE, "exact match")
+            elif step == 2:
+                step2[i].append((h, st, city, z, county, lat, lon))
+        for i, recs in step2.items():
+            if i in out:
+                continue
+            a = addrs[i]
+            msg = f"ZIP {a.zip_key} -> " if a.zip_key else "ZIP added: "
+            cands = [Candidate(0.97, h, st, city, z, county, lat, lon, [msg + z])
+                     for h, st, city, z, county, lat, lon in recs]
+            out[i] = decide(cands, SOURCE, "")
+        return out
+
+    # ------------------------------------------------------------- per row
+    def _rows(self, where: str, params: list) -> list[tuple]:
+        return self.con.execute(
+            "SELECT house, street_key, street_display, city_display, zip, county, lat, lon "
+            f"FROM addresses WHERE {where}", params).fetchall()
+
+    def fuzzy(self, a: Address) -> Result:
+        h, sk, z, c = a.house_key, a.street_key, a.zip_key, a.city_key
+        if not sk:
+            return Result(NOT_FOUND, 0, None, [], SOURCE, "no street name")
+        if not h:
+            return Result(NOT_FOUND, 0, None, [], SOURCE, "no house number")
+
+        cands: list[Candidate] = []
+
+        def add(rec, score, changes, house_exact=True):
+            rh, rsk, st, city, rz, county, lat, lon = rec
+            ch = list(changes)
+            if z and rz != z:
+                ch.append(f"ZIP {z} -> {rz}")
+                score -= 0.02
+            elif not z:
+                ch.append(f"ZIP added: {rz}")
+            cands.append(Candidate(round(score, 4), rh, st, city, rz, county, lat, lon,
+                                   ch, house_exact))
+
+        # Step 3: right street and house, wrong ZIP (same area).
+        if z:
+            for rec in self._rows("house = ? AND street_key = ? AND left(zip, 3) = ?",
+                                  [h, sk, z[:3]]):
+                add(rec, 0.97, [])
+
+        # City typo ("BROOKLN") -> closest known city.
+        city_pool_key = c
+        if c and c not in self.by_city and self.cities:
+            m = process.extractOne(c, self.cities, scorer=JaroWinkler.normalized_similarity,
+                                   score_cutoff=0.9)
+            if m:
+                city_pool_key = m[0]
+
+        pool = set(self.by_zip.get(z, [])) | set(self.by_city.get(city_pool_key, []))
+        if not pool:
+            reason = "ZIP and city not found in reference data" if (z or c) else "no ZIP or city"
+            return decide(cands, SOURCE, reason)
+
+        # Step 4: fuzzy street name inside the ZIP / city.
+        scored = []
+        for s in pool:
+            sc = _street_score(sk, s)
+            if sc >= 0.80:
+                scored.append((sc, s))
+        scored.sort(reverse=True)
+        top = scored[:8]
+        if top:
+            streets = [s for _, s in top]
+            score_of = {s: sc for sc, s in top}
+            ph = ",".join("?" * len(streets))
+            area = "(zip = ? OR city_key = ?)"
+            recs = self._rows(f"house = ? AND street_key IN ({ph}) AND {area}",
+                              [h, *streets, z, city_pool_key])
+            for rec in recs:
+                rsk = rec[1]
+                ch = [] if rsk == sk else [f"street '{a.street}' -> '{rec[2]}'"]
+                add(rec, score_of[rsk], ch)
+
+            # Step 5: street is right, house number looks like a typo.
+            if not recs and top[0][0] >= 0.95:
+                best_street = top[0][1]
+                known = [r[0] for r in self.con.execute(
+                    f"SELECT DISTINCT house FROM addresses WHERE street_key = ? AND {area} ORDER BY house",
+                    [best_street, z, city_pool_key]).fetchall()]
+                for v in _house_variants(h, known)[:5]:
+                    for rec in self._rows(f"house = ? AND street_key = ? AND {area} LIMIT 1",
+                                          [v, best_street, z, city_pool_key]):
+                        ch = [f"house {h} -> {v}"]
+                        if rec[1] != sk:
+                            ch.append(f"street '{a.street}' -> '{rec[2]}'")
+                        add(rec, top[0][0] * 0.9, ch, house_exact=False)
+
+        if city_pool_key != c and cands:
+            for cd in cands:
+                cd.changes.append(f"city '{a.city}' -> '{cd.city}'")
+                cd.score = round(cd.score - 0.02, 4)
+
+        if not cands:
+            if top and top[0][0] >= 0.95:
+                return Result(NOT_FOUND, 0, None, [], SOURCE,
+                              "street found, but house number not in reference data")
+            return Result(NOT_FOUND, 0, None, [], SOURCE, "no similar street in this ZIP/city")
+        return decide(cands, SOURCE, "")
+
+    def match(self, addrs: list[Address], progress=None) -> list[Result]:
+        done = self.exact_bulk(addrs)
+        out: list[Result] = []
+        n = len(addrs)
+        for i, a in enumerate(addrs):
+            out.append(done[i] if i in done else self.fuzzy(a))
+            if progress and (i % 50 == 0 or i == n - 1):
+                progress((i + 1) / n)
+        return out

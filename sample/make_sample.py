@@ -1,0 +1,121 @@
+"""Make SYNTHETIC sample data for tests and demos.
+
+The addresses are generated (common street names, random house numbers);
+they are not taken from the real NYS file. Output:
+  sample/sample_reference.csv   - reference file in SAM-like column format
+  sample/sample_input.csv       - a messy input file (split columns)
+  sample/sample_input_oneline.csv - the same, one address column
+"""
+from __future__ import annotations
+
+import csv
+import random
+from pathlib import Path
+
+HERE = Path(__file__).parent
+
+# (city postal name, county, zip, [(predir, name, suffix), ...], hyphen houses?)
+AREAS = [
+    ("ALBANY", "ALBANY", "12207", [("", "STATE", "STREET"), ("", "STATE", "AVENUE"),
+                                   ("", "PEARL", "STREET"), ("", "LARK", "STREET"),
+                                   ("", "MADISON", "AVENUE")], False),
+    ("ALBANY", "ALBANY", "12203", [("", "WESTERN", "AVENUE"), ("", "MAIN", "AVENUE"),
+                                   ("", "ALLEN", "STREET")], False),
+    ("BUFFALO", "ERIE", "14202", [("", "MAIN", "STREET"), ("", "DELAWARE", "AVENUE"),
+                                  ("", "PEARL", "STREET"), ("", "ELLICOTT", "STREET")], False),
+    ("ROCHESTER", "MONROE", "14604", [("E", "MAIN", "STREET"), ("W", "MAIN", "STREET"),
+                                      ("", "SAINT PAUL", "STREET"), ("", "CLINTON", "AVENUE")], False),
+    ("ITHACA", "TOMPKINS", "14850", [("", "COLLEGE", "AVENUE"), ("", "CAYUGA", "STREET"),
+                                     ("", "CASCADILLA", "STREET")], False),
+    ("NEW YORK", "NEW YORK", "10036", [("W", "42ND", "STREET"), ("W", "44TH", "STREET"),
+                                       ("", "BROADWAY", ""), ("", "8TH", "AVENUE")], False),
+    ("NEW YORK", "NEW YORK", "10011", [("W", "24TH", "STREET"), ("W", "14TH", "STREET"),
+                                       ("", "7TH", "AVENUE")], False),
+    ("BROOKLYN", "KINGS", "11201", [("", "COURT", "STREET"), ("", "CLINTON", "STREET"),
+                                    ("", "MONTAGUE", "STREET"), ("", "ATLANTIC", "AVENUE")], False),
+    ("LONG ISLAND CITY", "QUEENS", "11101", [("", "21ST", "STREET"), ("", "36TH", "AVENUE"),
+                                             ("", "VERNON", "BOULEVARD")], True),
+    ("STATEN ISLAND", "RICHMOND", "10301", [("", "BAY", "STREET"), ("", "VICTORY", "BOULEVARD")], False),
+]
+
+
+def make_reference(rng: random.Random) -> list[dict]:
+    rows = []
+    for city, county, z, streets, hyphen in AREAS:
+        for pre, name, suf in streets:
+            houses = sorted(rng.sample(range(1, 400), 60))
+            for h in houses:
+                hn = f"{rng.randint(10, 45)}-{h % 100:02d}" if hyphen else str(h)
+                rows.append({
+                    "AddressNumber": hn, "AddressNumberSuffix": "",
+                    "StreetNamePreDirectional": pre, "StreetName": name,
+                    "StreetNamePostType": suf, "StreetNamePostDirectional": "",
+                    "ZipCode": z, "ZipName": city, "CountyName": county,
+                    "Latitude": round(40.5 + rng.random() * 2.5, 6),
+                    "Longitude": round(-79 + rng.random() * 5.2, 6),
+                })
+    return rows
+
+
+def write(path: Path, rows: list[dict]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        w.writeheader()
+        w.writerows(rows)
+
+
+MESSY = [
+    # house, street, city, zip  (comment)
+    ("{h}", "State St", "Albany", "12207"),            # valid, abbreviated
+    ("{h}", "Staet Street", "Albany", "12207"),        # typo
+    ("{h}", "Pearl", "Buffalo", "14202"),              # missing suffix
+    ("{h}", "Delawre Ave", "Buffalo", ""),             # typo + no ZIP
+    ("{h}", "West 42nd Street", "New York", "10036"),  # long form
+    ("{h}", "W 42 St", "NY", "10063"),                 # ZIP digits swapped
+    ("{h}", "Court St", "Brookln", ""),                # city typo, no ZIP
+    ("{h}", "Montage Street", "Brooklyn", "11201"),    # typo
+    ("{h}", "21st Street", "Long Island City", "11101"),
+    ("{h}", "Main St", "Albany", "12207"),             # no Main St in 12207 -> not found
+    ("{h}", "Victory Blvd", "Staten Island", "10301"),
+    ("9999", "Lark St", "Albany", "12207"),            # house not in data
+    ("{h}", "State St", "Albany", "12207"),            # house is on State AVE -> must be REVIEW
+    ("", "", "", ""),                                  # empty row
+]
+
+
+def make_input(ref: list[dict], rng: random.Random) -> list[dict]:
+    by = {}
+    for r in ref:
+        by.setdefault((r["ZipCode"], r["StreetName"], r["StreetNamePostType"]), []).append(r["AddressNumber"])
+    pick = {
+        0: ("12207", "STATE", "STREET"), 1: ("12207", "STATE", "STREET"),
+        2: ("14202", "PEARL", "STREET"), 3: ("14202", "DELAWARE", "AVENUE"),
+        4: ("10036", "42ND", "STREET"), 5: ("10036", "42ND", "STREET"),
+        6: ("11201", "COURT", "STREET"), 7: ("11201", "MONTAGUE", "STREET"),
+        8: ("11101", "21ST", "STREET"), 9: ("12207", "LARK", "STREET"),
+        10: ("10301", "VICTORY", "BOULEVARD"), 12: ("12207", "STATE", "AVENUE"),
+    }
+    out = []
+    for i, (h, st, city, z) in enumerate(MESSY):
+        if "{h}" in h:
+            h = rng.choice(by[pick[i]])
+        out.append({"id": i + 1, "house_number": h, "street": st, "apt": "4B" if i == 4 else "",
+                    "city": city, "zip": z})
+    return out
+
+
+def main() -> None:
+    rng = random.Random(7)
+    ref = make_reference(rng)
+    write(HERE / "sample_reference.csv", ref)
+    inp = make_input(ref, rng)
+    write(HERE / "sample_input.csv", inp)
+    one = [{"id": r["id"], "address": f"{r['house_number']} {r['street']}"
+            + (f" Apt {r['apt']}" if r["apt"] else "") + f", {r['city']} NY {r['zip']}".rstrip()}
+           for r in inp]
+    write(HERE / "sample_input_oneline.csv", one)
+    print(f"{len(ref)} reference rows, {len(inp)} input rows")
+
+
+if __name__ == "__main__":
+    main()

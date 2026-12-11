@@ -1,0 +1,9 @@
+duckdb>=1.1
+streamlit>=1.40
+pandas>=2.1
+usaddress>=0.5.10
+rapidfuzz>=3.0
+openpyxl>=3.1
+pytest>=8.0
+# Optional, only if NYC Geosupport Desktop Edition is installed:
+# python-geosupport>=1.0
