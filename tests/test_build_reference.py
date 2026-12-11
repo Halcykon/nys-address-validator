@@ -1,0 +1,46 @@
+"""build_reference.py: bad CSV rows and projected x/y coordinates."""
+import subprocess
+import sys
+from pathlib import Path
+
+import duckdb
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "build_reference.py"
+
+
+def build(tmp_path: Path, rows: list[str]) -> tuple[duckdb.DuckDBPyConnection, str]:
+    src = tmp_path / "points.csv"
+    header = "OBJECTID,AddressNumber,CompleteStreetName,Note,ZipCode,ZipName,x,y"
+    src.write_text("\r\n".join([header, *rows]) + "\r\n", newline="")
+    out = tmp_path / "ref.duckdb"
+    p = subprocess.run([sys.executable, str(SCRIPT), str(src), "--out", str(out)],
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    return duckdb.connect(str(out), read_only=True), p.stdout
+
+
+def test_stray_quote_row_is_skipped_and_utm_is_converted(tmp_path):
+    rows = []
+    for i in range(1, 30001):
+        street = f"Main St {i}"
+        note = '"Apt 1, Rear"' if i % 7 == 0 else ""
+        if i == 20000:
+            street = '"Bud\'s Way'  # unterminated quote, as in the NYS file
+        rows.append(f"{i},{i},{street},{note},11701,Amityville,634453.8376696613,4507061.409128247")
+    con, out = build(tmp_path, rows)
+    n, lat_min, lat_max, lon_min, lon_max = con.execute(
+        "SELECT count(*), min(lat), max(lat), min(lon), max(lon) FROM addresses").fetchone()
+    assert 29990 <= n < 30000
+    assert "skipped" in out and "line 20001" in out
+    # 7 Sunshine Ln, North Amityville (UTM 18N 634453.8 E, 4507061.4 N)
+    assert abs(lat_min - 40.7035) < 1e-3 and abs(lat_max - 40.7035) < 1e-3
+    assert abs(lon_min + 73.4084) < 1e-3 and abs(lon_max + 73.4084) < 1e-3
+    con.close()
+
+
+def test_latlon_degrees_are_kept(tmp_path):
+    con, out = build(tmp_path, ["1,7,Sunshine Ln,,11701,Amityville,-73.4084,40.7035"])
+    assert con.execute("SELECT lat, lon FROM addresses").fetchone() == (40.7035, -73.4084)
+    assert "Converting" not in out and "skipped" not in out
+    con.close()
