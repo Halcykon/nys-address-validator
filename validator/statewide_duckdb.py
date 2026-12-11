@@ -137,7 +137,7 @@ class StatewideMatcher:
             "SELECT house, street_key, street_display, city_display, zip, county, lat, lon "
             f"FROM addresses WHERE {where}", params).fetchall()
 
-    def fuzzy(self, a: Address) -> Result:
+    def fuzzy(self, a: Address, boro: int | None = None) -> Result:
         h, sk, z, c = a.house_key, a.street_key, a.zip_key, a.city_key
         if not sk:
             return Result(NOT_FOUND, 0, None, [], SOURCE, "no street name")
@@ -176,13 +176,19 @@ class StatewideMatcher:
             reason = "ZIP and city not found in reference data" if (z or c) else "no ZIP or city"
             return decide(cands, SOURCE, reason)
 
-        # Step 4: fuzzy street name inside the ZIP / city.
-        scored = []
-        for s in pool:
-            sc = _street_score(sk, s)
-            if sc >= 0.80:
-                scored.append((sc, s))
-        scored.sort(reverse=True)
+        # Step 4: fuzzy street name inside the ZIP / city. In NYC, PAD alias
+        # names are scored too; a hit on an alias points to its NYS street.
+        names = {s: s for s in pool}
+        if boro and self.pad:
+            for s in pool:
+                for al in self.pad.aliases_of(boro, s):
+                    names.setdefault(al, s)
+        best: dict[str, tuple[float, str]] = {}  # NYS street -> (score, name that matched)
+        for name, target in names.items():
+            sc = _street_score(sk, name)
+            if sc >= 0.80 and sc > best.get(target, (0.0, ""))[0]:
+                best[target] = (sc, name)
+        scored = sorted(((sc, t) for t, (sc, _) in best.items()), reverse=True)
         top = scored[:8]
         if top:
             streets = [s for _, s in top]
@@ -193,7 +199,13 @@ class StatewideMatcher:
                               [h, *streets, z, city_pool_key])
             for rec in recs:
                 rsk = rec[1]
-                ch = [] if rsk == sk else [f"street '{a.street}' -> '{rec[2]}'"]
+                via = best[rsk][1]
+                if rsk == sk:
+                    ch = []
+                elif via != rsk:
+                    ch = [f"street '{a.street}' -> alias '{via}' of '{rec[2]}'"]
+                else:
+                    ch = [f"street '{a.street}' -> '{rec[2]}'"]
                 add(rec, score_of[rsk], ch)
 
             # Step 5: street is right, house number looks like a typo.
@@ -240,7 +252,7 @@ class StatewideMatcher:
         out: list[Result] = []
         n = len(addrs)
         for i, a in enumerate(work):
-            out.append(done[i] if i in done else self.fuzzy(a))
+            out.append(done[i] if i in done else self.fuzzy(a, boros[i]))
             if progress and (i % 50 == 0 or i == n - 1):
                 progress((i + 1) / n)
 

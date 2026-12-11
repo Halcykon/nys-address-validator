@@ -1,0 +1,39 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        python: ["3.12"]
+        include:
+          - os: windows-latest
+            python: "3.10"   # oldest version that the README allows
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+
+      - name: Install packages
+        run: python -m pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m pytest -q -rA
+
+      - name: Check app and scripts compile
+        run: python -m compileall -q app.py validator scripts sample

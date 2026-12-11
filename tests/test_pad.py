@@ -24,7 +24,9 @@ def matcher():
     run([ROOT / "sample" / "make_sample.py"])
     run([ROOT / "scripts" / "build_reference.py", ROOT / "sample" / "sample_reference.csv", "--out", DB])
     run([ROOT / "scripts" / "build_pad.py", ROOT / "sample" / "sample_pad_bobaadr.txt", "--db", DB])
-    return StatewideMatcher(DB)
+    m = StatewideMatcher(DB)
+    yield m
+    m.con.close()
 
 
 def _ref_house(street, z):
@@ -81,3 +83,19 @@ def test_bad_pad_file_is_refused(tmp_path):
                        capture_output=True, text=True)
     assert p.returncode != 0
     assert "Columns in the file" in p.stderr
+
+
+def test_typo_in_alias_is_fixed(matcher):
+    h = _ref_house("7TH", "10011")
+    o = one(matcher, h, "Fashon Ave", "New York", "10011")
+    assert o.status == "FIXED"
+    assert o.std_street == "7TH AVENUE"
+    assert "alias 'FASHION AVE'" in o.reason
+    assert o.bbl and o.bin
+
+
+def test_alias_only_used_in_its_borough(matcher):
+    # "FASHION AVENUE" is a Manhattan alias. It must not fix an Albany row.
+    h = _ref_house("STATE", "12207")
+    o = one(matcher, h, "Fashon Ave", "Albany", "12207")
+    assert o.status not in ("VALID", "FIXED")

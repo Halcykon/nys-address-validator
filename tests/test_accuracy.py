@@ -16,16 +16,25 @@ from validator.pipeline import validate
 from validator.statewide_duckdb import StatewideMatcher
 
 ROOT = Path(__file__).resolve().parents[1]
-DB = ROOT / "data" / "test_sample.duckdb"
 
 
-@pytest.fixture(scope="module")
-def matcher():
-    subprocess.run([sys.executable, str(ROOT / "sample" / "make_sample.py")], check=True)
-    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_reference.py"),
-                    str(ROOT / "sample" / "sample_reference.csv"), "--out", str(DB)],
+@pytest.fixture(scope="module", params=["plain", "with_pad"])
+def matcher(request):
+    """Run every accuracy test without and with the NYC PAD tables."""
+    db = ROOT / "data" / f"test_accuracy_{request.param}.duckdb"
+    subprocess.run([sys.executable, str(ROOT / "sample" / "make_sample.py")],
                    check=True, capture_output=True)
-    return StatewideMatcher(DB)
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_reference.py"),
+                    str(ROOT / "sample" / "sample_reference.csv"), "--out", str(db)],
+                   check=True, capture_output=True)
+    if request.param == "with_pad":
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "build_pad.py"),
+                        str(ROOT / "sample" / "sample_pad_bobaadr.txt"), "--db", str(db)],
+                       check=True, capture_output=True)
+    m = StatewideMatcher(db)
+    assert (m.pad is not None) == (request.param == "with_pad")
+    yield m
+    m.con.close()
 
 
 def _ref():
