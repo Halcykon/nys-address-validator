@@ -131,20 +131,25 @@ The values in it do not change.
 A wrong automatic fix is worse than a REVIEW row, so the rules are strict.
 On the synthetic test set: 95% of typo rows are fixed automatically, and 0 rows are fixed wrongly.
 
-## NYC PAD (optional, no admin rights)
+## NYC PAD (strongly recommended for NYC addresses)
 
-PAD (Property Address Directory) is the free NYC Planning address file
-that Geosupport uses. It needs no installer. With PAD, the tool:
+The public NYS Address Points file has almost no addresses in the five
+boroughs of New York City. For NYC addresses, the tool uses PAD
+(Property Address Directory), the free NYC Planning address file that
+Geosupport uses. It needs no installer. With PAD, the tool:
 
-- Accepts NYC street-name aliases. For example, "FASHION AVENUE" is
-  changed to the name that the NYS data uses ("7 AVENUE"). The row stays
-  VALID, and the `reason` column shows the alias.
-- Fixes typos in alias names too. For example, "FASHON AVE" becomes
-  "7 AVENUE" (status FIXED). The tool uses an alias only in its own
-  borough.
-- Accepts a NYC house number that is not in the NYS data, if it is inside
-  a PAD house-number range on the same street and the same side of the
-  street. The `source` column shows "NYC PAD".
+- Accepts a NYC address if the house number is inside a PAD house-number
+  range on the same street and the same side of the street. The `source`
+  column shows "NYC PAD".
+- Accepts NYC street-name aliases from the PAD Street Name Dictionary.
+  For example, "6 AVENUE" is AVENUE OF THE AMERICAS, and "CENTER ST" is
+  CENTRE STREET. The tool uses an alias only in its own borough.
+- Fixes typos in NYC street names, for example "EASTRN PKWY" becomes
+  EASTERN PARKWAY (status FIXED). It does this only if the house number
+  is in a PAD range on that street, and the match is clearly the best one.
+- Never changes a NYC ZIP code automatically. The same street name can be
+  two different streets ("EAST 5 STREET" is in Manhattan and in
+  Brooklyn), so a ZIP change is always REVIEW.
 - Adds the BBL (tax lot) and BIN (building number) to NYC rows.
 
 To add PAD:
@@ -152,8 +157,11 @@ To add PAD:
 1. Do the steps in "Setup" first.
 2. In a browser, go to NYC Planning's PAD download page
    (https://www.nyc.gov/content/planning/pages/resources/datasets/pad)
-   and download the PAD zip file (Property Address Directory).
-3. Unzip it. Drag **bobaadr.txt** (the address file) onto **Add NYC PAD.bat**.
+   and download the PAD zip file (Property Address Directory). NYC Open
+   Data has the same file: https://data.cityofnewyork.us/download/bc8t-ecyu/application/zip
+3. Unzip it. Keep **bobaadr.txt** and the **snd*.txt** file (for example
+   snd26Ccow.txt) in the same folder. Drag **bobaadr.txt** onto
+   **Add NYC PAD.bat**. The loader finds the snd file in the same folder.
 4. Start the validator again. The sidebar shows the PAD file and its date.
 
 PAD has a new release about each quarter. Each time, do steps 2 to 4 again.
@@ -162,9 +170,8 @@ PAD has a new release about each quarter. Each time, do steps 2 to 4 again.
 needs these columns: `boro`, `lhnd`, `hhnd`, `stname`, `zipcode`, and
 `b10sc` (or `scboro` and `sc5`). It uses `block`, `lot`, and `bin` if
 they are in the file. If a column is missing, the loader stops and
-shows all the column names. Then send the list to the developer. These
-column names come from earlier PAD releases. They are not yet tested on
-the current release.
+shows all the column names. Tested on PAD release 26C (December 2026):
+1,325,025 address rows and 121,069 street names.
 
 ## NYC Geosupport (optional)
 

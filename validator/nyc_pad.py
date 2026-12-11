@@ -42,9 +42,12 @@ class PadIndex:
         self.alias: dict[tuple[int, str], tuple[str, str]] = {}
         # (borough, NYS street name) -> alias names that point to it.
         self.by_canon: dict[tuple[int, str], list[str]] = {}
+        # Borough -> all PAD street names (for typo matching).
+        self.names: dict[int, list[str]] = {}
         for boro, key, grp, canon in con.execute(
                 "SELECT boro, street_key, grp, canonical FROM pad_alias").fetchall():
             self.alias[(int(boro), key)] = (grp, canon)
+            self.names.setdefault(int(boro), []).append(key)
             if canon and canon != key:
                 self.by_canon.setdefault((int(boro), canon), []).append(key)
 
@@ -64,7 +67,11 @@ class PadIndex:
         """Alias names of a NYS street name (used by the fuzzy step)."""
         return self.by_canon.get((boro, canon), [])
 
-    def range_match(self, boro: int, key: str, house: str) -> Candidate | None:
+    def group(self, boro: int, key: str) -> str | None:
+        hit = self.alias.get((boro, key))
+        return hit[0] if hit else None
+
+    def range_match(self, boro: int, key: str, house: str, zip_: str = "") -> Candidate | None:
         hit = self.alias.get((boro, key))
         n = house_sort(house)
         if not hit or n is None:
@@ -72,8 +79,8 @@ class PadIndex:
         rows = self.con.execute(
             """SELECT street_display, zip, bbl, bin, lo, hi FROM pad_ranges
                WHERE boro = ? AND grp = ? AND lo <= ? AND hi >= ? AND parity = ?
-               ORDER BY hi - lo LIMIT 1""",
-            [boro, hit[0], n, n, parity(n)]).fetchall()
+               ORDER BY zip = ? DESC, hi - lo LIMIT 1""",
+            [boro, hit[0], n, n, parity(n), zip_ or ""]).fetchall()
         if not rows:
             return None
         st, z, bbl, bin_, *_ = rows[0]

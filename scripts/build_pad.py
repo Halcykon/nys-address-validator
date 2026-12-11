@@ -3,6 +3,10 @@
 Run build_reference.py first. Then:
     python scripts\\build_pad.py "C:\\Downloads\\pad26a\\bobaadr.txt"
 
+Street-name aliases come from the Street Name Dictionary file in the same
+zip (snd*.txt, for example snd26Ccow.txt). The script finds it next to
+bobaadr.txt; use --snd to give another path.
+
 Input: the ADDRESS file from the PAD zip (bobaadr.txt), comma delimited,
 with a header row. The script reads the header and uses these columns
 (other columns are ignored):
@@ -49,7 +53,36 @@ def load_pad(path: Path) -> pd.DataFrame:
     return df
 
 
-def build(pad_path: Path, db_path: Path) -> None:
+def find_snd(pad_path: Path) -> Path | None:
+    hits = sorted(p for p in pad_path.parent.iterdir()
+                  if p.is_file() and p.name.lower().startswith("snd") and p.suffix.lower() == ".txt")
+    return hits[-1] if hits else None
+
+
+def load_snd(path: Path) -> pd.DataFrame:
+    """Street names from the PAD Street Name Dictionary (fixed width).
+
+    Regular records: boro in column 2, stname in columns 3-34, borough +
+    5-digit street code in columns 37-42, GFT in column 51, full name in
+    columns 54-85. Type-S records (GFT 'S', front-truncated names) are skipped.
+    """
+    rows = []
+    with open(path, encoding="latin-1") as f:
+        for line in f:
+            if len(line) < 51 or line[0] != "1" or line[50] == "S":
+                continue
+            grp = line[36:42]
+            if not grp.strip().isdigit():
+                continue
+            boro = int(line[1])
+            for name in (line[2:34], line[53:85]):
+                name = name.strip()
+                if name:
+                    rows.append((boro, grp, name))
+    return pd.DataFrame(rows, columns=["boro", "grp", "name"]).drop_duplicates()
+
+
+def build(pad_path: Path, db_path: Path, snd_path: Path | None = None) -> None:
     if not db_path.exists():
         raise SystemExit(f"{db_path} not found. Run build_reference.py first.")
     df = load_pad(pad_path)
@@ -72,6 +105,20 @@ def build(pad_path: Path, db_path: Path) -> None:
     groups: dict[tuple[int, str], set[str]] = defaultdict(set)
     for b, g, k in df[["boro", "grp", "street_key"]].drop_duplicates().itertuples(index=False):
         groups[(b, g)].add(k)
+    snd_path = snd_path or find_snd(pad_path)
+    if snd_path:
+        snd = load_snd(snd_path)
+        n_before = sum(len(v) for v in groups.values())
+        for b, g, name in snd.itertuples(index=False):
+            if (b, g) in groups:  # only streets that have PAD address ranges
+                k = street_key(name)
+                if k:
+                    groups[(b, g)].add(k)
+        print(f"Read {len(snd):,} names from {snd_path.name}: "
+              f"{sum(len(v) for v in groups.values()) - n_before:,} more street names")
+    else:
+        print("WARNING: no snd*.txt file next to the PAD file. Street-name aliases"
+              " (for example 6 AVENUE = AVENUE OF THE AMERICAS) are not loaded.")
     alias_rows = []
     n_rewrites = 0
     for (b, g), keys in groups.items():
@@ -124,8 +171,9 @@ def main() -> None:
     ap.add_argument("pad_file", type=Path, help="bobaadr.txt from the PAD zip")
     ap.add_argument("--db", type=Path,
                     default=Path(__file__).resolve().parents[1] / "data" / "ny_addresses.duckdb")
+    ap.add_argument("--snd", type=Path, help="Street Name Dictionary file (snd*.txt) from the PAD zip")
     a = ap.parse_args()
-    build(a.pad_file, a.db)
+    build(a.pad_file, a.db, a.snd)
 
 
 if __name__ == "__main__":

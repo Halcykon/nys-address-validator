@@ -277,11 +277,53 @@ class StatewideMatcher:
                 r.best.extra.update({k: v for k, v in c.extra.items() if v})
             return r
         if r.status == NOT_FOUND or (r.status == REVIEW and r.best and not r.best.house_exact):
-            c = self.pad.range_match(boro, a.street_key, a.house_key)
-            if c:
-                if a.zip_key and c.zip and a.zip_key != c.zip:
-                    c.changes.append(f"ZIP {a.zip_key} -> {c.zip}")
-                    c.score = 0.97
-                    return Result(FIXED, 0.97, c, [c], "NYC PAD", "; ".join(c.changes))
+            c = self.pad.range_match(boro, a.street_key, a.house_key, a.zip_key)
+            if c and not (a.zip_key and c.zip and a.zip_key != c.zip):
                 return self.pad.as_result(c, "house number is in a PAD address range")
+            cands = []
+            if c:
+                # Same street name and house, other ZIP. In NYC one name can be
+                # several streets ("EAST 5 STREET" in Manhattan and Brooklyn), so
+                # never fix this automatically.
+                c.changes.append(f"ZIP {a.zip_key} -> {c.zip}")
+                c.score = 0.90
+                cands.append(c)
+            cands += self._pad_fuzzy(a, boro, skip_grp=self.pad.group(boro, a.street_key))
+            if cands:
+                res = decide(cands, "NYC PAD", r.reason)
+                # Keep a REVIEW from the NYS data unless PAD gives a sure fix.
+                if r.status == NOT_FOUND or res.status == FIXED:
+                    return res
         return r
+
+    def _pad_fuzzy(self, a: Address, boro: int, skip_grp: str | None = None) -> list[Candidate]:
+        """Street-name typo in NYC: score the PAD names of the borough.
+
+        The public NYS data has almost no NYC addresses, so PAD is the only
+        list of NYC streets. A candidate needs a PAD range that holds the
+        house number. The caller applies the usual FIXED/REVIEW rules.
+        """
+        names = self.pad.names.get(boro, [])
+        if not names or not a.street_key or not a.house_key:
+            return []
+        pre = {m[0] for scorer, cut in ((JaroWinkler.normalized_similarity, 0.8), (fuzz.token_sort_ratio, 80))
+               for m in process.extract(a.street_key, names, scorer=scorer, limit=25, score_cutoff=cut)}
+        best_by_grp: dict[str, tuple[float, str]] = {}
+        for name in pre:
+            sc = _street_score(a.street_key, name)
+            g = self.pad.group(boro, name)
+            if sc >= 0.80 and g and g != skip_grp and sc > best_by_grp.get(g, (0.0, ""))[0]:
+                best_by_grp[g] = (sc, name)
+        cands = []
+        for sc, name in sorted(best_by_grp.values(), reverse=True)[:8]:
+            c = self.pad.range_match(boro, name, a.house_key, a.zip_key)
+            if not c:
+                continue
+            c.score = sc
+            c.changes.append(f"street '{a.street}' -> '{c.street}'")
+            if a.zip_key and c.zip and a.zip_key != c.zip:
+                c.changes.append(f"ZIP {a.zip_key} -> {c.zip}")
+                c.score -= 0.02
+            c.score = round(c.score, 4)
+            cands.append(c)
+        return cands
