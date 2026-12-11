@@ -146,7 +146,7 @@ To add PAD:
 
 1. Do the steps in "Setup" first.
 2. In a browser, go to NYC Planning's PAD download page
-   (https://www.nyc.gov/site/planning/data-maps/open-data/dwn-pad.page)
+   (https://www.nyc.gov/content/planning/pages/resources/datasets/pad)
    and download the PAD zip file (Property Address Directory).
 3. Unzip it. Drag **bobaadr.txt** (the address file) onto **Add NYC PAD.bat**.
 4. Start the validator again. The sidebar shows the PAD file and its date.
