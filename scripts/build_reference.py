@@ -11,8 +11,10 @@ Column names are detected automatically; use --map to override, e.g.
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime as dt
 import sys
+import tempfile
 from pathlib import Path
 
 import duckdb
@@ -127,20 +129,37 @@ def count_csv_rows(path: Path) -> int:
     return max(n - 1, 0)
 
 
-def report_rejects(con: duckdb.DuckDBPyConnection, src: Path, rows_read: int) -> None:
-    try:
-        rej = con.execute("""SELECT line, error_type, csv_line FROM reject_errors
-                             ORDER BY line LIMIT 5""").fetchall()
-    except duckdb.Error:
-        return
-    total = count_csv_rows(src)
-    skipped = max(total - rows_read, len(rej))
-    if not skipped:
-        return
-    print(f"  WARNING: skipped {skipped:,} of {total:,} rows that are not valid CSV"
-          " (for example, a stray quote character). Examples:")
-    for line, err, text in rej:
-        print(f"    line {line} ({err}): {(text or '').strip().splitlines()[0][:150] if text and text.strip() else ''}")
+def repair_csv(src: Path, dst: Path) -> tuple[int, int]:
+    """Write a clean copy of src, reading each line on its own.
+
+    A stray quote makes a CSV reader treat the next lines as one long quoted
+    value, so one bad row can hide thousands of good rows. Here each line is
+    parsed alone. If the normal parse gives the wrong number of columns, the
+    line is split at each comma with quotes ignored. Lines that still do not
+    fit are dropped. Returns (rows written, rows dropped).
+    """
+    kept = dropped = 0
+    with open(src, encoding="utf-8", errors="surrogateescape", newline="") as fin, \
+         open(dst, "w", encoding="utf-8", errors="surrogateescape", newline="") as fout:
+        header = next(csv.reader([fin.readline()]))
+        ncols = len(header)
+        w = csv.writer(fout, lineterminator="\n")
+        w.writerow(header)
+        for lineno, line in enumerate(fin, start=2):
+            line = line.rstrip("\r\n")
+            if not line.strip():
+                continue
+            row = next(csv.reader([line]), [])
+            if len(row) != ncols:
+                row = [v.strip('"') for v in line.split(",")]
+            if len(row) != ncols:
+                dropped += 1
+                if dropped <= 5:
+                    print(f"    dropped line {lineno}: {line[:150]}")
+                continue
+            w.writerow(row)
+            kept += 1
+    return kept, dropped
 
 
 def detect(cols: list[str], overrides: dict[str, str]) -> dict[str, str | None]:
@@ -189,21 +208,37 @@ def build(src: Path, out: Path, overrides: dict[str, str], layer: str | None = N
     if not m["lat"] and "geom" in [c.lower() for c in cols]:
         lat_sql, lon_sql = "ST_Y(geom)", "ST_X(geom)"  # assumes WGS84; see README
 
+    def make_stage() -> int:
+        con.execute(f"""
+            CREATE TABLE stage AS SELECT
+                trim({house_sql}) AS house_raw,
+                upper(trim(regexp_replace({street_sql}, '\\s+', ' ', 'g'))) AS street_raw,
+                trim({q(m['zip'])}) AS zip_raw,
+                upper(trim({q(m['city'])})) AS city_raw,
+                upper(trim({q(m['county'])})) AS county,
+                TRY_CAST({lat_sql} AS DOUBLE) AS lat,
+                TRY_CAST({lon_sql} AS DOUBLE) AS lon
+            FROM src
+        """)
+        return con.execute("SELECT count(*) FROM stage").fetchone()[0]
+
     print("Reading source ...")
-    con.execute(f"""
-        CREATE TABLE stage AS SELECT
-            trim({house_sql}) AS house_raw,
-            upper(trim(regexp_replace({street_sql}, '\\s+', ' ', 'g'))) AS street_raw,
-            trim({q(m['zip'])}) AS zip_raw,
-            upper(trim({q(m['city'])})) AS city_raw,
-            upper(trim({q(m['county'])})) AS county,
-            TRY_CAST({lat_sql} AS DOUBLE) AS lat,
-            TRY_CAST({lon_sql} AS DOUBLE) AS lon
-        FROM src
-    """)
-    rows_read = con.execute("SELECT count(*) FROM stage").fetchone()[0]
+    rows_read = make_stage()
     if src.suffix.lower() in (".csv", ".txt"):
-        report_rejects(con, src, rows_read)
+        total = count_csv_rows(src)
+        if rows_read < total:
+            print(f"  {total - rows_read:,} of {total:,} rows could not be read (for example, a stray quote).")
+            print("  Repairing the file line by line. This takes a few minutes ...")
+            clean = Path(tempfile.gettempdir()) / f"{src.stem}.repaired.csv"
+            try:
+                kept, dropped = repair_csv(src, clean)
+                con.execute("DROP TABLE stage")
+                con.execute("DROP VIEW src")
+                open_source(con, clean, None)
+                rows_read = make_stage()
+            finally:
+                clean.unlink(missing_ok=True)
+            print(f"  Repaired: {rows_read:,} rows read, {dropped:,} rows dropped.")
     fix_coordinates(con)
 
     # Normalize each distinct value once in Python (same code as the app).
