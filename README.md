@@ -37,6 +37,40 @@ VALID means that the address is in the official New York State address point
 data (NYS SAM). VALID does not mean that USPS can deliver mail to the address.
 The tool does not check apartment or unit numbers. It copies them to the output.
 
+## Easiest setup: the portable ZIP (recommended)
+
+The portable ZIP has its own small Python. You do not install Python, and
+you do not need admin rights. Nothing is installed in Windows.
+
+1. Download the ZIP (about 15 MB):
+   https://github.com/Halcykon/nys-address-validator/releases/download/windows-portable/NY-Address-Validator-Windows.zip
+2. Right-click the ZIP, click **Extract All**, and extract it to a folder
+   in your user folder, for example `C:\Users\<you>\NY Address Validator`.
+   Do not start the tool from inside the ZIP.
+3. Open the folder and double-click **Start Validator.bat**. A black window
+   opens (keep it open), and your browser shows the setup page.
+4. On the setup page, click the buttons in this order:
+   1. **Install packages**: downloads DuckDB, Streamlit, and the other
+      packages from pypi.org (about 150 MB, 1 to 3 minutes).
+   2. **Download and build**: downloads the NYS Address Points CSV
+      (about 1.6 GB) and builds the database (several minutes). If you
+      already have the CSV or .gdb file, paste its path instead.
+   3. **Download and add PAD**: adds the NYC data.
+5. Click **Open the validator**.
+
+After the setup, **Start Validator.bat** opens the validator directly. To
+get new quarterly data or a new version of the tool, double-click
+**Setup and Update.bat**, or click the "setup and update page" link in the
+validator sidebar. **Update the tool** keeps your data and your packages.
+
+If Windows shows "Windows protected your PC", click **More info**, then
+**Run anyway**. If a download button fails on your network, download the
+file in the browser (see "Setup" step 3 and "NYC PAD" below) and use the
+path box on the setup page.
+
+The sections below are for the normal version, which uses a Python that
+is installed on the computer.
+
 ## Requirements
 
 - Windows 10 or 11.
@@ -226,6 +260,10 @@ python -m pytest -q
 streamlit run app.py
 ```
 
+The workflow `.github/workflows/portable-zip.yml` builds the portable ZIP
+on Windows (`portable/build_zip.py`), tests it (`portable/smoke_test.py`),
+and puts it on the `windows-portable` release at each push to `main`.
+
 Project layout:
 
 ```
@@ -240,6 +278,9 @@ validator/pipeline.py        Column mapping and output table
 scripts/build_reference.py   Builds the DuckDB file from the NYS file
 scripts/build_pad.py         Adds the NYC PAD file to the DuckDB file
 sample/                      Synthetic sample data (not real records)
+portable/launcher.py         Portable version: setup page and launcher (standard library only)
+portable/setup.html          Portable version: the setup page
+portable/build_zip.py        Builds the portable ZIP
 tests/                       Unit tests and the accuracy test
 ```
 

@@ -1,6 +1,15 @@
 @echo off
 REM Starts the NY Address Validator in your browser. No admin rights needed.
 cd /d "%~dp0"
+REM Portable version (the ZIP with its own Python in the "python" folder):
+REM the launcher shows a setup page with Install and Download buttons.
+REM The whole block is read at once, so an update can change this file safely.
+if exist "python\python.exe" (
+  "python\python.exe" portable\launcher.py %*
+  if errorlevel 1 pause
+  exit /b
+)
+REM Normal version: uses the Python that is installed on the computer.
 if not exist ".venv\Scripts\python.exe" (
   echo First start: setting up. This takes 1-2 minutes...
   py -3 -m venv .venv 2>nul || python -m venv .venv
