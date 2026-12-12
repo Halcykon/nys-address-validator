@@ -1,0 +1,71 @@
+name: portable-zip
+
+# Builds the portable Windows ZIP (own Python, no admin rights) and tests it
+# on Windows. On each push to main it puts the ZIP on the release
+# "windows-portable", so this link always gives the newest ZIP:
+# https://github.com/Halcykon/nys-address-validator/releases/download/windows-portable/NY-Address-Validator-Windows.zip
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build and test the ZIP (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the ZIP
+        shell: pwsh
+        run: |
+          $commit = "${{ github.event.pull_request.head.sha || github.sha }}"
+          python portable/build_zip.py --out dist --commit $commit
+
+      - name: Unzip it like a user
+        shell: pwsh
+        run: Expand-Archive dist/NY-Address-Validator-Windows.zip -DestinationPath unzipped
+
+      - name: Smoke test (install packages, open validator, update)
+        run: python portable/smoke_test.py "unzipped/NY Address Validator"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NY-Address-Validator-Windows
+          path: dist/NY-Address-Validator-Windows.zip
+          if-no-files-found: error
+
+  release:
+    name: publish the ZIP on the windows-portable release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: NY-Address-Validator-Windows
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          notes="Portable Windows version. Unzip, then double-click Start Validator.bat. No admin rights and no Python install are necessary. Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d)."
+          if gh release view windows-portable >/dev/null 2>&1; then
+            gh release edit windows-portable --notes "$notes"
+          else
+            gh release create windows-portable --target "$GITHUB_SHA" \
+              --title "Portable Windows ZIP" --notes "$notes"
+          fi
+          gh release upload windows-portable NY-Address-Validator-Windows.zip --clobber
