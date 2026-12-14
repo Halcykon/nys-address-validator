@@ -187,6 +187,14 @@ The values in it do not change.
 4. The street is correct, but the house number is one typo from a known number → REVIEW only. The tool never changes a house number automatically.
 5. Two real streets with different suffixes ("State St" and "State Ave") → REVIEW only.
 6. Numbered streets with different numbers ("W 42 St" and "W 24 St") → never FIXED.
+7. The street in your file is a real street, but the house number is only on a
+   street with a similar name ("Clinton St" and "Clifton St") → REVIEW only. Your
+   address can be correct: the house number can be missing from the data.
+8. Different directions ("N Main St" and "S Main St"), different one-letter names
+   ("Avenue A" and "Avenue B"), or one more word ("Washington Ave" and
+   "Washington Ave Ext") → REVIEW only.
+9. The house number and street are only in a different town with a similar ZIP
+   code → REVIEW only. The tool corrects a ZIP automatically only if the city agrees.
 
 A wrong automatic fix is worse than a REVIEW row, so the rules are strict.
 On the synthetic test set: 95% of typo rows are fixed automatically, and 0 rows are fixed wrongly.
@@ -214,13 +222,17 @@ format differences, not typos, and this step removes them.
 | Common first words | `SAINT` becomes `ST`, `MOUNT` becomes `MT`, `FORT` becomes `FT` |
 | House numbers | Leading zeros removed (`0012` becomes `12`); `37-15` and `12A` stay |
 | ZIP codes | First 5 digits; a lost leading zero is added (`6390` becomes `06390`) |
+| A letter in a ZIP code | A letter that looks like a digit is read as the digit: `O` as `0`, `I` or `l` as `1`, `S` as `5` (`1220O` becomes `12200`). The `reason` column shows it. A ZIP with a different letter is not used |
 
 ### Step 2: Exact match
 
 If the house number, street key, and ZIP are in the data, the address is
 VALID. If the house number, street key, and city are in the data with a
 different ZIP, the tool corrects the ZIP. It also looks for the same
-house number and street in ZIP codes with the same first 3 digits.
+house number and street in ZIP codes with the same first 3 digits. An area
+with the same first 3 digits has many towns, so this result is FIXED only
+if the city in your file agrees with it. If the city is different, or
+empty, the result is REVIEW.
 
 ### Step 3: Typos in the street name (similarity score)
 
@@ -250,6 +262,29 @@ Then the tool applies three rules to the score:
 A street is a candidate only if its score is 0.80 or more **and** your
 house number is on that street in the data. The house number check
 removes most streets that only look similar.
+
+Some differences are small as text, but they are usually two different
+real streets. For these, the score does not decide. The candidate is
+always REVIEW, and the `reason` column starts with the cause:
+
+| Situation | Example | Reason starts with |
+|---|---|---|
+| The street in your file is a real street in that ZIP or city, and the house number is on a similar street | `CLINTON ST` and `CLIFTON ST` | the typed street exists but this house number is on a similar street |
+| Different directions | `N MAIN ST` and `S MAIN ST` | the direction is different |
+| Different one-letter names | `AVENUE A` and `AVENUE B` | a one-letter part of the street name is different |
+| One more whole word | `WASHINGTON AVE` and `WASHINGTON AVE EXT` | the street names differ by a whole word |
+| A direction is added or removed, and the area has two streets with that name | `MAIN ST`, where `N MAIN ST` and `S MAIN ST` exist | more than one street has this name with a direction |
+
+In these cases your address can be correct, and the house number can
+be missing from the data. The tool shows the similar address as an
+option, and you can keep your address ("Keep as entered"). In the
+**Bulk choices** tab, these rows are in the group "Another real street
+or town".
+
+A missing direction is added automatically only if the area has one
+street with that name (`MADISON ST` becomes `N MADISON ST` when there is
+no other Madison Street). A missing street type is added automatically
+(`MAIN` becomes `MAIN ST`).
 
 ### Step 4: Typos in the city, the ZIP, and the house number
 
@@ -289,7 +324,7 @@ The tool puts the candidates in order of score and then decides:
 
 | Result | Condition |
 |---|---|
-| FIXED | The best score is 0.92 or more, **and** it is at least 0.04 higher than the next candidate, **and** the house number did not change |
+| FIXED | The best score is 0.92 or more, **and** it is at least 0.04 higher than the next candidate, **and** the house number did not change, **and** none of the REVIEW-only situations in steps 2 and 3 applies |
 | REVIEW | A candidate has a score of 0.80 or more, but one of the conditions for FIXED is not true. The tool shows up to 3 options |
 | Not found | No candidate has a score of 0.80 or more |
 
@@ -299,22 +334,36 @@ The `reason` column shows each change (for example
 
 ### What the spell check does not do (known limits)
 
-Work on these items is in progress. The script
-`scripts/phase0_probes.py` measures them on the real data.
+The script `scripts/phase0_probes.py` measures these items on the real
+data. Work on them is in progress.
 
-- It does not know that a typed street is already a real street. If the
-  house number is not on that street, but it is on a street with a
-  similar name ("Clinton St" and "Clifton St"), the tool can change the
-  street automatically. The planned rule sends these rows to REVIEW.
-- It has no rule for different directions ("N Main St" and "S Main St").
-- The search in ZIP codes with the same first 3 digits does not check
-  the city.
-- A letter in a ZIP code ("1220O") is removed, and the ZIP can become a
-  different ZIP.
 - Some spellings of the same street do not get the same key: highway
   names ("RT 9" and "STATE ROUTE 9"), numbers as words ("THIRTEENTH ST"),
   and names with or without a space ("VAN BUREN" and "VANBUREN").
+- Unit text in the street column ("#4B", "2ND FL", "LOT 12") is not
+  always moved to the unit.
 - It does not check or correct apartment and unit numbers.
+- If the street in your file is not in your ZIP or city, and a street
+  with a similar name is ("HILL LN" and "HILLTOP LN"), the tool can change
+  it automatically. The street in your file can be a real street in a
+  different town.
+
+### Measured results (14 December 2026, before the safety rules)
+
+Measured with `scripts/phase0_probes.py` on the NYS Address Points
+(5,623,311 addresses) and PAD 26C, before the REVIEW-only rules 7 to 9
+in "How the tool decides":
+
+- Look-alike streets: 321 of 344 test addresses were changed to the
+  other street automatically.
+- Other town with a similar ZIP code: 100 of 100 were moved automatically.
+- A letter in the ZIP code: 100 of 100 were read as a different ZIP.
+- Ordinary errors on real addresses (1,633 addresses, 17 kinds of
+  error): 1,395 correct, 17 correct with the unit lost, 5 wrong, 208
+  REVIEW, 8 not found.
+
+The REVIEW-only rules are for the first three items. A new measurement
+with the rules is not in this file yet.
 
 ## NYC PAD (strongly recommended for NYC addresses)
 

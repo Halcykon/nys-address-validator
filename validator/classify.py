@@ -39,6 +39,20 @@ AUTO_FIX_MIN = 0.92
 AUTO_FIX_GAP = 0.04
 REVIEW_MIN = 0.80
 
+# Reasons to hold a candidate for REVIEW, whatever its score is. In each
+# case the typed address can be right (the house number is only missing
+# from the data), so the tool must not choose. No ":" in these texts: the
+# app reads the reason up to the first ":".
+HOLD_STREET_EXISTS = "the typed street exists but this house number is on a similar street"
+HOLD_DIRECTION = "the direction is different"
+HOLD_DIRECTION_CHOICE = "more than one street has this name with a direction"
+HOLD_WORD = "the street names differ by a whole word"
+HOLD_LETTER = "a one-letter part of the street name is different"
+HOLD_OTHER_TOWN = "the address is in another town with a similar ZIP code"
+HOLD_NO_CITY = "the ZIP code is different and there is no city to confirm it"
+HOLDS = (HOLD_STREET_EXISTS, HOLD_DIRECTION, HOLD_DIRECTION_CHOICE, HOLD_WORD, HOLD_LETTER,
+         HOLD_OTHER_TOWN, HOLD_NO_CITY)
+
 
 @dataclass
 class Candidate:
@@ -53,6 +67,7 @@ class Candidate:
     changes: list[str] = field(default_factory=list)
     house_exact: bool = True
     extra: dict = field(default_factory=dict)
+    hold: str = ""  # one of HOLDS: never FIXED, always REVIEW
 
     @property
     def ident(self) -> tuple:
@@ -76,16 +91,20 @@ def decide(cands: list[Candidate], source: str, fail_reason: str) -> Result:
     """Choose the status from a list of scored candidates."""
     uniq: dict[tuple, Candidate] = {}
     for c in cands:
-        if c.score >= REVIEW_MIN and (c.ident not in uniq or c.score > uniq[c.ident].score):
+        if c.score < REVIEW_MIN:
+            continue
+        old = uniq.get(c.ident)
+        # The same address two times: keep the higher score, and prefer the one without a hold.
+        if old is None or (c.score, not c.hold) > (old.score, not old.hold):
             uniq[c.ident] = c
     ranked = sorted(uniq.values(), key=lambda c: -c.score)
     if not ranked:
         return Result(NOT_FOUND, 0.0, None, [], source, fail_reason)
     best = ranked[0]
     gap = best.score - (ranked[1].score if len(ranked) > 1 else 0.0)
-    if best.score >= AUTO_FIX_MIN and gap >= AUTO_FIX_GAP and best.house_exact:
+    if best.score >= AUTO_FIX_MIN and gap >= AUTO_FIX_GAP and best.house_exact and not best.hold:
         return Result(FIXED, round(best.score, 3), best, ranked[:3], source, "; ".join(best.changes))
-    why = "several close matches" if gap < AUTO_FIX_GAP else (
-        "house number changed" if not best.house_exact else "low match score")
+    why = best.hold or ("several close matches" if gap < AUTO_FIX_GAP else (
+        "house number changed" if not best.house_exact else "low match score"))
     return Result(REVIEW, round(best.score, 3), best, ranked[:3], source,
                   f"{why}: " + "; ".join(best.changes))

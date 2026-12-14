@@ -21,9 +21,10 @@ import jellyfish
 from rapidfuzz import fuzz, process
 from rapidfuzz.distance import JaroWinkler, Levenshtein
 
-from .classify import (FIXED, NOT_FOUND, REASON_NO_HOUSE, REVIEW, VALID, Candidate, Result,
-                       decide)
-from .normalize import SUFFIXES, Address, street_base, street_key
+from .classify import (FIXED, HOLD_DIRECTION, HOLD_DIRECTION_CHOICE, HOLD_LETTER, HOLD_NO_CITY,
+                       HOLD_OTHER_TOWN, HOLD_STREET_EXISTS, HOLD_WORD, NOT_FOUND, REASON_NO_HOUSE,
+                       REVIEW, VALID, Candidate, Result, decide)
+from .normalize import DIRECTIONS, SUFFIXES, Address, city_key, street_base, street_key
 from .nyc_pad import PadIndex
 from .router import borough_for
 
@@ -53,6 +54,63 @@ def _street_score(a: str, b: str) -> float:
     if da != db:
         score = min(score, 0.85)
     return score
+
+
+_DIRS = set(DIRECTIONS.values())
+
+
+@lru_cache(maxsize=200_000)
+def _dir_split(key: str) -> tuple[str, tuple[str, ...], str]:
+    """('N', ('MAIN', 'ST'), '') for 'N MAIN ST': direction before, name, direction after."""
+    t = key.split()
+    pre = t[0] if len(t) > 1 and t[0] in _DIRS else ""
+    if pre:
+        t = t[1:]
+    post = t[-1] if len(t) > 1 and t[-1] in _DIRS else ""
+    if post:
+        t = t[:-1]
+    return pre, tuple(t), post
+
+
+def _letters(key: str) -> list[str]:
+    """One-letter parts of a name that are not directions: 'AVENUE A' -> ['A']."""
+    return [t for t in key.split() if len(t) == 1 and t.isalpha() and t not in _DIRS]
+
+
+def name_hold(typed: str, cand: str, others=()) -> str:
+    """Reason to hold a street-name change for REVIEW, or '' if a fix is safe.
+
+    The score tells how similar two names are as text. These differences
+    are small as text, but they are usually two different real streets:
+      - different directions            N MAIN ST / S MAIN ST
+      - different one-letter names      AVENUE A / AVENUE B
+      - one more whole word             WASHINGTON AVE / WASHINGTON AVE EXT
+      - a direction added or removed, when the area (others) has a second
+        street with that name          MAIN ST -> N MAIN ST, and S MAIN ST exists
+    A missing street type (MAIN / MAIN ST) is not held.
+    """
+    if typed == cand:
+        return ""
+    pa, ca, sa = _dir_split(typed)
+    pb, cb, sb = _dir_split(cand)
+    da, db = {pa, sa} - {""}, {pb, sb} - {""}
+    if da and db and da != db:
+        return HOLD_DIRECTION
+    if _letters(typed) != _letters(cand):
+        return HOLD_LETTER
+    if ca == cb:
+        if da != db:  # a direction added or removed
+            for k in others:
+                if k != typed and k != cand and _dir_split(k)[1] == ca:
+                    return HOLD_DIRECTION_CHOICE
+        return ""
+    # Compare whole words. A street type inside a name can be long or short
+    # in a key ("WASHINGTON AVENUE EXT"), so use its short form here.
+    ta = {SUFFIXES.get(t, t) for t in typed.split()}
+    tb = {SUFFIXES.get(t, t) for t in cand.split()}
+    if (ta < tb or tb < ta) and street_base(typed) != street_base(cand):
+        return HOLD_WORD
+    return ""
 
 
 SOUNDS_LIKE_SCORE = 0.85  # below AUTO_FIX_MIN: a sound-alike match is always REVIEW
@@ -178,7 +236,7 @@ class StatewideMatcher:
 
         cands: list[Candidate] = []
 
-        def add(rec, score, changes, house_exact=True):
+        def add(rec, score, changes, house_exact=True, hold=""):
             rh, rsk, st, city, rz, county, lat, lon = rec
             ch = list(changes)
             if z and rz != z:
@@ -187,13 +245,7 @@ class StatewideMatcher:
             elif not z:
                 ch.append(f"ZIP added: {rz}")
             cands.append(Candidate(round(score, 4), rh, st, city, rz, county, lat, lon,
-                                   ch, house_exact))
-
-        # Step 3: right street and house, wrong ZIP (same area).
-        if z:
-            for rec in self._rows("house = ? AND street_key = ? AND left(zip, 3) = ?",
-                                  [h, sk, z[:3]]):
-                add(rec, 0.97, [])
+                                   ch, house_exact, hold=hold))
 
         # City typo ("BROOKLN") -> closest known city.
         city_pool_key = c
@@ -202,6 +254,18 @@ class StatewideMatcher:
                                    score_cutoff=0.9)
             if m:
                 city_pool_key = m[0]
+
+        # Step 3: right street and house, wrong ZIP (same first 3 digits).
+        # A 3-digit ZIP area has many towns, so the typed city must agree.
+        # Without that, the house number can be only missing from the data
+        # for the typed town: REVIEW, not FIXED.
+        if z:
+            for rec in self._rows("house = ? AND street_key = ? AND left(zip, 3) = ?",
+                                  [h, sk, z[:3]]):
+                if c and city_key(rec[3]) in (c, city_pool_key):
+                    add(rec, 0.97, [])
+                else:
+                    add(rec, 0.97, [], hold=HOLD_OTHER_TOWN if c else HOLD_NO_CITY)
 
         pool = set(self.by_zip.get(z, [])) | set(self.by_city.get(city_pool_key, []))
         if not pool:
@@ -238,7 +302,13 @@ class StatewideMatcher:
                     ch = [f"street '{a.street}' -> alias '{via}' of '{rec[2]}'"]
                 else:
                     ch = [f"street '{a.street}' -> '{rec[2]}'"]
-                add(rec, score_of[rsk], ch)
+                hold = ""
+                if rsk != sk and via != sk:
+                    # The typed street is a real street here, and the house
+                    # number is not on it. A similar street has the number.
+                    # The typed address can be right: never choose for the user.
+                    hold = HOLD_STREET_EXISTS if sk in pool else name_hold(sk, via, pool)
+                add(rec, score_of[rsk], ch, hold=hold)
 
             # Step 5: street is right, house number looks like a typo.
             if not recs and top[0][0] >= 0.95:
@@ -365,12 +435,15 @@ class StatewideMatcher:
                 g = self.pad.group(boro, name)
                 if g and g != skip_grp and g not in best_by_grp:
                     best_by_grp[g] = (SOUNDS_LIKE_SCORE, name)
+        typed_exists = self.pad.group(boro, a.street_key) is not None
         cands = []
         for sc, name in sorted(best_by_grp.values(), reverse=True)[:8]:
             c = self.pad.range_match(boro, name, a.house_key, a.zip_key)
             if not c:
                 continue
             c.score = sc
+            # Same rules as for the NYS data: see fuzzy() and name_hold().
+            c.hold = HOLD_STREET_EXISTS if typed_exists else name_hold(a.street_key, name, names)
             c.changes.append(f"street '{a.street}' -> '{c.street}'"
                              + (f" {SOUNDS_LIKE}" if sc == SOUNDS_LIKE_SCORE else ""))
             if a.zip_key and c.zip and a.zip_key != c.zip:

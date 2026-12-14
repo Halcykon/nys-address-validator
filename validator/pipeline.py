@@ -6,7 +6,7 @@ import re
 import pandas as pd
 
 from .classify import EMPTY, NOT_FOUND, Result, split_not_found
-from .normalize import Address, from_parts, parse_full
+from .normalize import Address, from_parts, parse_full, zip_note
 from .router import borough_for
 from .statewide_duckdb import StatewideMatcher
 
@@ -89,7 +89,7 @@ def _cols(r: Result, a: Address, raw: str = "") -> dict:
         "bbl": (b.extra.get("bbl", "") if b else ""),
         "bin": (b.extra.get("bin", "") if b else ""),
         "source": r.source,
-        "reason": r.reason,
+        "reason": "; ".join(x for x in (r.reason, zip_note(a.zip)) if x),
     }
     if b and a.unit:
         d["std_address"] = d["std_address"].replace(",", f" UNIT {a.unit},", 1)

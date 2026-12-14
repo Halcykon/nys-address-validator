@@ -114,8 +114,30 @@ def house_key(num: str | None) -> str:
     return s
 
 
+# Letters that look like digits in a ZIP code ("1220O", "l2207", "1206S").
+_ZIP_LOOKALIKE = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "S": "5", "s": "5"})
+_ZIP_LOOKALIKE_RE = re.compile(r"[0-9OoIlSs]{5}")
+
+
+def _zip_text(z: str | None) -> str:
+    """The ZIP part of the value: no +4, no words ("NY 12207" -> "12207")."""
+    head = str(z or "").split("-")[0].split(".")[0]
+    return "".join(t for t in re.split(r"[^0-9A-Za-z]+", head) if t and not t.isalpha())
+
+
+def _zip_from_lookalike(text: str) -> str:
+    """'1220O' -> '12200' if the text is 5 characters of digits and look-alike letters."""
+    if _ZIP_LOOKALIKE_RE.fullmatch(text) and sum(ch.isdigit() for ch in text) >= 3:
+        return text.translate(_ZIP_LOOKALIKE)
+    return ""
+
+
 def zip_key(z: str | None) -> str:
-    s = re.sub(r"[^0-9]", "", str(z or "").split("-")[0].split(".")[0])
+    s = _zip_text(z)
+    if re.search(r"[A-Za-z]", s):
+        # A letter in the number. Read a look-alike letter as its digit. Do not
+        # delete the letter: "1220O" would become "1220" and then "01220".
+        s = _zip_from_lookalike(s)
     if not s:
         return ""
     if len(s) == 9:
@@ -123,6 +145,14 @@ def zip_key(z: str | None) -> str:
     if 3 <= len(s) < 5:
         s = s.zfill(5)  # Excel dropped the leading zero (06390 Fishers Island)
     return s[:5] if len(s) >= 5 else ""
+
+
+def zip_note(z: str | None) -> str:
+    """Text for the reason column when a letter in the ZIP was read as a digit."""
+    s = _zip_text(z)
+    if re.search(r"[A-Za-z]", s) and _zip_from_lookalike(s):
+        return f"ZIP '{s}' read as {zip_key(z)}"
+    return ""
 
 
 def city_key(c: str | None) -> str:
