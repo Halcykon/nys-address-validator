@@ -53,7 +53,7 @@ from rapidfuzz.distance import JaroWinkler  # noqa: E402
 
 from validator.classify import AUTO_FIX_MIN, FIXED, VALID  # noqa: E402
 from validator.normalize import (DIRECTIONS, SUFFIXES, WORD_ORDINALS, _clean, city_key,  # noqa: E402
-                                 house_key, street_base, street_key, zip_key)
+                                 house_key, route_parts, same_spelling, street_base, street_key, zip_key)
 from validator.pipeline import validate  # noqa: E402
 from validator.statewide_duckdb import StatewideMatcher, _street_score  # noqa: E402
 
@@ -331,8 +331,10 @@ def probe_zip_letters(m: StatewideMatcher, rng: random.Random, max_cases: int) -
 def probe_same_street() -> dict:
     rows = [{"a": a, "b": b, "key_a": street_key(a), "key_b": street_key(b)} for a, b in SAME_STREET_PAIRS]
     for r in rows:
-        r["same"] = r["key_a"] == r["key_b"]
-    return {"tried": len(rows), "seen": sum(not r["same"] for r in rows), "rows": rows}
+        r["same_key"] = r["key_a"] == r["key_b"]
+        r["same"] = r["same_key"] or same_spelling(r["key_a"], r["key_b"])
+    return {"tried": len(rows), "seen": sum(not r["same"] for r in rows),
+            "same_key": sum(r["same_key"] for r in rows), "rows": rows}
 
 
 # ------------------------------------------------- probe C: ordinary errors
@@ -468,6 +470,34 @@ def f_city_typo(b, t, rng):
     return None if not w else {"city": " ".join(ct[:i] + [w] + ct[i + 1:]), "zip": ""}
 
 
+ROUTE_SPELLINGS = {"STATE": ["RT {n}", "ROUTE {n}", "NY {n}", "STATE HWY {n}", "NYS RTE {n}", "ST RT {n}"],
+                   "COUNTY": ["CR {n}", "CO RD {n}", "COUNTY RD {n}", "COUNTY RTE {n}", "CO RT {n}"],
+                   "US": ["US {n}", "US RT {n}", "US HWY {n}", "ROUTE {n}"]}
+NUMBER_WORDS = {13: "THIRTEENTH", 14: "FOURTEENTH", 15: "FIFTEENTH", 16: "SIXTEENTH", 17: "SEVENTEENTH",
+                18: "EIGHTEENTH", 19: "NINETEENTH", 20: "TWENTIETH", 30: "THIRTIETH", 40: "FORTIETH",
+                50: "FIFTIETH", 60: "SIXTIETH", 70: "SEVENTIETH", 80: "EIGHTIETH", 90: "NINETIETH"}
+TENS_WORDS = {2: "TWENTY", 3: "THIRTY", 4: "FORTY", 5: "FIFTY", 6: "SIXTY", 7: "SEVENTY", 8: "EIGHTY", 9: "NINETY"}
+ONES_WORDS = {1: "FIRST", 2: "SECOND", 3: "THIRD", 4: "FOURTH", 5: "FIFTH", 6: "SIXTH", 7: "SEVENTH",
+              8: "EIGHTH", 9: "NINTH"}
+
+
+def f_highway(b, t, rng):
+    r = route_parts(b["key"])
+    if not r or r[0] not in ROUTE_SPELLINGS:
+        return None
+    return {"street": rng.choice(ROUTE_SPELLINGS[r[0]]).format(n=r[1])}
+
+
+def f_number_word(b, t, rng):
+    for i, tok in enumerate(t):
+        m = re.fullmatch(r"(\d+)(ST|ND|RD|TH)?", tok)
+        n = int(m.group(1)) if m else 0
+        if 13 <= n <= 99 and i < len(t) - 1:
+            word = NUMBER_WORDS.get(n) or f"{TENS_WORDS[n // 10]}{rng.choice([' ', '-'])}{ONES_WORDS[n % 10]}"
+            return {"street": " ".join(t[:i] + [word] + t[i + 1:])}
+    return None
+
+
 # (name in the report, input form, function)
 FAMILIES = [
     ("No error (control)", "split", f_clean),
@@ -479,6 +509,8 @@ FAMILIES = [
     ("Street type missing", "split", f_suffix_missing),
     ("Street type: 1 typing error", "split", f_suffix_typo),
     ("Direction missing", "split", f_direction_missing),
+    ("Highway name written another way", "split", f_highway),
+    ("Street number written as a word", "split", f_number_word),
     ("Unit text in the street column", "split", f_unit),
     ("House number: 2 digits swapped", "split", f_house_swap),
     ("ZIP: last 2 digits swapped", "split", f_zip_swap),
@@ -649,7 +681,7 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
         ["A4", "A letter in the ZIP code (O for 0, l for 1, S for 5)",
          zl["tried"], zl["seen"], "The ZIP was read as a different 5-digit ZIP"],
         ["B", "Two spellings of the same street name",
-         ss["tried"], ss["seen"], "The two spellings got different keys"],
+         ss["tried"], ss["seen"], "The two spellings are not read as the same street"],
         ["C", "Ordinary errors on real addresses, right answer known",
          od["tried"], od["seen"], "VALID or FIXED, but not the true address"],
     ]
@@ -678,8 +710,9 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
     zl_rows = [[c["zip"], c["true_zip"], c["zip_read_as"] or "(blank)", c["status"], c["std_zip"],
                 by_true[(c["true_zip"], c["zip"])]["status"], _yes(c["seen"])]
                for c in zl["cases"] if c["kind"] == "with city"]
-    ss_rows = [[r["a"], r["b"], r["key_a"], r["key_b"], "same" if r["same"] else "DIFFERENT"]
-               for r in sorted(ss["rows"], key=lambda r: r["same"])]
+    ss_rows = [[r["a"], r["b"], r["key_a"], r["key_b"],
+                "same key" if r["same_key"] else ("same (second spelling check)" if r["same"] else "DIFFERENT")]
+               for r in sorted(ss["rows"], key=lambda r: (r["same"], r["same_key"]))]
 
     def more(rows: list) -> str:
         if len(rows) <= EXAMPLES_IN_REPORT:
@@ -697,7 +730,8 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
                    "Seen"], nz_rows[:EXAMPLES_IN_REPORT]) + more(nz_rows)
     t_zl = _table(["Typed ZIP", "True ZIP", "Read as", "Status with city", "Result ZIP",
                    "Status without city", "Seen"], zl_rows[:EXAMPLES_IN_REPORT]) + more(zl_rows)
-    t_ss = _table(["Spelling 1", "Spelling 2", "Key 1", "Key 2", "Keys"], ss_rows)
+    t_ss = _table(["Spelling 1", "Spelling 2", "Key 1", "Key 2", "Result"], ss_rows)
+    ss_key = ss["same_key"]
     t_od = _table(["Error", "Input", "Tried", "Correct (VALID or FIXED)", "Correct, unit lost", "Wrong address",
                    "Review: answer is option 1", "Review: answer is option 2-3", "Review: answer not offered",
                    "Not found"], od_rows)
@@ -755,7 +789,8 @@ Without the city, the statuses were: {zl_status}.</p>
 {t_zl}
 
 <h2>B. Same street, two spellings</h2>
-<p>{ss_same} of {ss_tried} pairs got the same key.</p>
+<p>{ss_same} of {ss_tried} pairs are read as the same street: {ss_key} get the same key, and the
+others are found by the second spelling check.</p>
 {t_ss}
 
 <h2>C. Ordinary errors on real addresses (baseline)</h2>

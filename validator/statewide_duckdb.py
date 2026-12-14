@@ -22,9 +22,11 @@ from rapidfuzz import fuzz, process
 from rapidfuzz.distance import JaroWinkler, Levenshtein
 
 from .classify import (FIXED, HOLD_DIRECTION, HOLD_DIRECTION_CHOICE, HOLD_LETTER, HOLD_NO_CITY,
-                       HOLD_OTHER_TOWN, HOLD_STREET_EXISTS, HOLD_WORD, NOT_FOUND, REASON_NO_HOUSE,
-                       REVIEW, VALID, Candidate, Result, decide)
-from .normalize import DIRECTIONS, SUFFIXES, Address, city_key, street_base, street_key
+                       HOLD_OTHER_TOWN, HOLD_STREET_EXISTS, HOLD_WORD, HOLD_ZIP_HAS_STREET, NOT_FOUND,
+                       REASON_NO_HOUSE, REVIEW, VALID, Candidate, Result, decide)
+from .normalize import (DIRECTIONS, SUFFIXES, UNIT_WEAK, Address, _unit_id, city_key, route_parts,
+                        same_spelling, street_base, street_canon, street_key, street_squash,
+                        street_squash_long)
 from .nyc_pad import PadIndex
 from .router import borough_for
 
@@ -132,6 +134,17 @@ def name_hold(typed: str, cand: str, others=()) -> str:
     return ""
 
 
+SPELLING_SCORE = 0.99  # another spelling of the same street name (see normalize.street_canon)
+ANOTHER_SPELLING = "(another spelling)"
+
+
+def unit_tail(tok: str) -> bool:
+    """A last word of the street column that can be a unit: '4B', '12', 'B', 'REAR'."""
+    if tok in UNIT_WEAK:
+        return True
+    return _unit_id(tok) and tok not in _DIRS and tok not in _TYPES and tok not in SUFFIXES
+
+
 SOUNDS_LIKE_SCORE = 0.85  # below AUTO_FIX_MIN: a sound-alike match is always REVIEW
 SOUNDS_LIKE = "(sounds like)"
 
@@ -194,6 +207,87 @@ class StatewideMatcher:
         self.by_zip = {k: sorted(v) for k, v in zs.items()}
         self.by_city = {k: sorted(v) for k, v in cs.items()}
         self.cities = sorted(self.by_city)
+        self.zip_streets = dict(zs)  # ZIP -> set of street keys
+        self._spell: dict[tuple, dict] = {}      # (ZIP, city) -> spelling index of its streets
+        self._zip_hold_cache: dict[tuple, str] = {}
+
+    # ------------------------------------------------------ second spelling check
+    def _spelling_index(self, pool_id: tuple, pool) -> dict:
+        idx = self._spell.get(pool_id)
+        if idx is None:
+            idx = {"canon": defaultdict(list), "squash": defaultdict(list), "route": defaultdict(list)}
+            for k in pool:
+                c = street_canon(k)
+                idx["canon"][c].append(k)
+                idx["squash"][c.replace(" ", "")].append(k)
+                idx["squash"][street_squash(k)].append(k)
+                idx["squash"][street_squash_long(k)].append(k)
+                r = route_parts(k)
+                if r:
+                    idx["route"][r[1]].append((r[0], k))
+            if len(self._spell) > 2000:
+                self._spell.clear()
+            self._spell[pool_id] = idx
+        return idx
+
+    def _other_spellings(self, sk: str, pool, pool_id: tuple) -> list[str]:
+        """Streets of the pool that are another spelling of sk ('RT 9' -> 'STATE ROUTE 9')."""
+        idx = self._spelling_index(pool_id, pool)
+        c = street_canon(sk)
+        found = set(idx["canon"].get(c, [])) | set(idx["squash"].get(c.replace(" ", ""), []))
+        found |= set(idx["squash"].get(street_squash(sk), []))
+        found |= set(idx["squash"].get(street_squash_long(sk), []))
+        r = route_parts(sk)
+        if r:  # "ROUTE 9" is "STATE ROUTE 9"; "STATE ROUTE 9" is not "COUNTY ROUTE 9"
+            found |= {k for cls, k in idx["route"].get(r[1], []) if "" in (cls, r[0]) or cls == r[0]}
+        found.discard(sk)
+        return sorted(found)
+
+    def _zip_hold(self, h: str, sk: str, z: str) -> str:
+        """Reason to hold a ZIP correction, or ''.
+
+        The tool finds house h on street sk in a different ZIP. If the typed
+        ZIP z also has this street, and h is inside the house numbers that z
+        has for it, the typed ZIP can be right and the house number can be
+        wrong (two digits swapped) or missing from the data: REVIEW.
+        If h is outside these numbers (z has 1-900, h is 1234), the ZIP is
+        the error and the tool can correct it.
+        """
+        if not z or sk not in self.zip_streets.get(z, ()):
+            return ""
+        key = (h, sk, z)
+        if key not in self._zip_hold_cache:
+            hold = HOLD_ZIP_HAS_STREET
+            if h.isdigit():
+                nums = [int(r[0]) for r in self.con.execute(
+                    "SELECT DISTINCT house FROM addresses WHERE street_key = ? AND zip = ?",
+                    [sk, z]).fetchall() if r[0].isdigit()]
+                if nums and not min(nums) <= int(h) <= max(nums):
+                    hold = ""
+            if len(self._zip_hold_cache) > 50_000:
+                self._zip_hold_cache.clear()
+            self._zip_hold_cache[key] = hold
+        return self._zip_hold_cache[key]
+
+    def _peel_unit(self, a: Address, sk: str, pool, pool_id: tuple, boro: int | None) -> Result | None:
+        """'MAIN ST 4B' is not a street, 'MAIN ST' is: the last word is the unit.
+
+        Only if the street without its last word is a street of the ZIP or
+        city. So 'AVENUE B' or 'STATE ROUTE 9' never lose their last word.
+        """
+        toks = sk.split()
+        if len(toks) < 2 or not unit_tail(toks[-1]):
+            return None
+        rest = " ".join(toks[:-1])
+        if rest not in pool and not self._other_spellings(rest, pool, pool_id):
+            return None
+        r = self.fuzzy(replace(a, street=rest, notes=list(a.notes)), boro)
+        note = f"unit '{toks[-1]}' taken from the street column"
+        r.unit = toks[-1]
+        if r.best:
+            r.best.changes.insert(0, note)
+        r.reason = "; ".join(x for x in (note, r.reason) if x) if r.status == FIXED else r.reason
+        return r
 
     # ------------------------------------------------------------------ bulk
     def exact_bulk(self, addrs: list[Address]) -> dict[int, Result]:
@@ -235,7 +329,8 @@ class StatewideMatcher:
                 continue
             a = addrs[i]
             msg = f"ZIP {a.zip_key} -> " if a.zip_key else "ZIP added: "
-            cands = [Candidate(0.97, h, st, city, z, county, lat, lon, [msg + z])
+            hold = self._zip_hold(a.house_key, a.street_key, a.zip_key)
+            cands = [Candidate(0.97, h, st, city, z, county, lat, lon, [msg + z], hold=hold)
                      for h, st, city, z, county, lat, lon in recs]
             out[i] = decide(cands, SOURCE, "")
         return out
@@ -263,6 +358,8 @@ class StatewideMatcher:
                 score -= 0.02
             elif not z:
                 ch.append(f"ZIP added: {rz}")
+            if not hold and z and rz != z and rsk == sk:
+                hold = self._zip_hold(h, sk, z)
             cands.append(Candidate(round(score, 4), rh, st, city, rz, county, lat, lon,
                                    ch, house_exact, hold=hold))
 
@@ -291,6 +388,16 @@ class StatewideMatcher:
             reason = "ZIP and city not found in reference data" if (z or c) else "no ZIP or city"
             return decide(cands, SOURCE, reason)
 
+        pool_id = (z, city_pool_key)
+        spellings: list[str] = []
+        if sk not in pool:
+            # Unit text at the end of the street column ("MAIN ST 4B", "MAIN ST REAR").
+            peeled = self._peel_unit(a, sk, pool, pool_id, boro)
+            if peeled is not None:
+                return peeled
+            # Another spelling of a street of this ZIP / city ("RT 9", "VANBUREN ST").
+            spellings = self._other_spellings(sk, pool, pool_id)
+
         # Step 4: fuzzy street name inside the ZIP / city. In NYC, PAD alias
         # names are scored too; a hit on an alias points to its NYS street.
         names = {s: s for s in pool}
@@ -303,6 +410,8 @@ class StatewideMatcher:
             sc = _street_score(sk, name)
             if sc >= 0.80 and sc > best.get(target, (0.0, ""))[0]:
                 best[target] = (sc, name)
+        for k in spellings:
+            best[k] = (SPELLING_SCORE, k)
         scored = sorted(((sc, t) for t, (sc, _) in best.items()), reverse=True)
         top = scored[:8]
         if top:
@@ -322,10 +431,13 @@ class StatewideMatcher:
                 else:
                     ch = [f"street '{a.street}' -> '{rec[2]}'"]
                 hold = ""
-                if rsk != sk and via != sk:
+                if rsk in spellings:
+                    ch = [f"street '{a.street}' -> '{rec[2]}' {ANOTHER_SPELLING}"]
+                elif rsk != sk and via != sk and not same_spelling(sk, via):
                     # The typed street is a real street here, and the house
                     # number is not on it. A similar street has the number.
                     # The typed address can be right: never choose for the user.
+                    # (Two spellings of one name in the data are one street.)
                     hold = HOLD_STREET_EXISTS if sk in pool else name_hold(sk, via, pool)
                 add(rec, score_of[rsk], ch, hold=hold)
 

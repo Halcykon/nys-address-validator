@@ -6,6 +6,7 @@ import re
 import pandas as pd
 
 from .classify import HOLDS
+from .normalize import unit_label
 
 LINE_RE = r"^(\S+) (.+), (.*) NY (\d{5})$"
 CHOICES = ["Match 1", "Match 2", "Match 3", "Keep as entered", "Reject"]
@@ -45,7 +46,7 @@ def apply_choice(res: pd.DataFrame, idx, choice: str) -> int:
         res.loc[idx, "std_state"] = "NY"
         units = (res.loc[idx, "std_unit"].fillna("").astype(str).tolist()
                  if "std_unit" in res else [""] * len(idx))
-        res.loc[idx, "std_address"] = [ln.replace(",", f" UNIT {u},", 1) if u else ln
+        res.loc[idx, "std_address"] = [ln.replace(",", f" {unit_label(u)},", 1) if u else ln
                                        for ln, u in zip(lines.tolist(), units)]
         res.loc[idx, "status"] = "FIXED"
         res.loc[idx, "reason"] = f"chosen by user ({choice})"

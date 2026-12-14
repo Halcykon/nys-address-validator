@@ -195,6 +195,10 @@ The values in it do not change.
    "Washington Ave Ext") → REVIEW only.
 9. The house number and street are only in a different town with a similar ZIP
    code → REVIEW only. The tool corrects a ZIP automatically only if the city agrees.
+10. The ZIP in your file has the same street, with house numbers below and above
+    your house number → REVIEW only. Your ZIP can be correct, and the house number
+    can be wrong (two digits swapped) or missing from the data. If your house
+    number is outside the numbers of that ZIP, the tool corrects the ZIP.
 
 A wrong automatic fix is worse than a REVIEW row, so the rules are strict.
 On the synthetic test set: 95% of typo rows are fixed automatically, and 0 rows are fixed wrongly.
@@ -233,6 +237,48 @@ house number and street in ZIP codes with the same first 3 digits. An area
 with the same first 3 digits has many towns, so this result is FIXED only
 if the city in your file agrees with it. If the city is different, or
 empty, the result is REVIEW.
+
+### Step 2b: Unit text in the street column
+
+The tool moves unit text from the street column to the unit
+(`std_unit`), and the `reason` column shows it.
+
+| In the street column | Street | Unit |
+|---|---|---|
+| `MAIN ST APT 4B`, `MAIN ST #4B`, `MAIN ST STE 200` | `MAIN ST` | `4B`, `4B`, `200` |
+| `MAIN ST 2ND FL`, `MAIN ST LOT 12`, `MAIN ST BLDG 2 APT 3` | `MAIN ST` | `2ND FL`, `LOT 12`, `BLDG 2 APT 3` |
+| `APT 4B 123 MAIN ST` | `123 MAIN ST` | `4B` |
+| `MAIN ST 4B`, `MAIN ST REAR` (no unit word, or a word that can be a name) | `MAIN ST` | `4B`, `REAR` |
+
+The last row is only for a street that is in the data: the tool removes
+the last word only if the rest is a real street of the ZIP or city. So
+`AVENUE B`, `STATE ROUTE 9`, and `FRONT ST` stay complete. The tool does
+not check that the unit exists.
+
+### Step 2c: Another spelling of the same street name
+
+If the street key is not a street of the ZIP or city, the tool compares
+a second, stronger form of the name with the streets there. Two names
+with the same second form are two spellings of one name, so this is
+not a guess about a typo. The result is FIXED, and the reason shows
+`(another spelling)`.
+
+| Spellings that are the same name | Rule |
+|---|---|
+| `STATE ROUTE 9`, `NY 9`, `NYS RTE 9`, `ST RT 9`, `STATE HWY 9` | State highway forms |
+| `COUNTY ROAD 12`, `COUNTY ROUTE 12`, `CR 12`, `CO RD 12` | County highway forms |
+| `US HIGHWAY 20`, `US RT 20`, `US 20` | US highway forms |
+| `ROUTE 9`, `RT 9` and a highway 9 of each class | No class in your file. If the area has `STATE ROUTE 9` and `COUNTY ROUTE 9`, the house number decides, or the result is REVIEW |
+| `THIRTEENTH ST` and `13 ST`; `FORTY SECOND ST`, `FORTY-SECOND ST` and `42 ST` | Numbers as words, 13 to 99 |
+| `MTN VIEW DR` and `MOUNTAIN VIEW DR`; `TPKE RD` and `TURNPIKE RD`; `AVE A` and `AVENUE A` | Short forms in each position of the name |
+| `VANBUREN ST` and `VAN BUREN ST`; `MAINST`, `MAINSTREET` and `MAIN ST`; `NORTHMAIN ST` and `N MAIN ST` | The same letters with or without spaces |
+| `MAIN ST N`, `NO MAIN ST` and `N MAIN ST` | Position and form of the direction |
+| `MLK BLVD`, `DR MARTIN LUTHER KING JR BLVD` and `MARTIN LUTHER KING BLVD` | `MLK`, the title `DR`, and `JR` |
+
+A state highway is never read as a county highway with the same
+number, and `STATE ROUTE 9` is never `STATE ROUTE 9N`. This check does
+not change the keys in the database, so a new build of the reference
+data is not necessary.
 
 ### Step 3: Typos in the street name (similarity score)
 
@@ -337,16 +383,15 @@ The `reason` column shows each change (for example
 The script `scripts/phase0_probes.py` measures these items on the real
 data. Work on them is in progress.
 
-- Some spellings of the same street do not get the same key: highway
-  names ("RT 9" and "STATE ROUTE 9"), numbers as words ("THIRTEENTH ST"),
-  and names with or without a space ("VAN BUREN" and "VANBUREN").
-- Unit text in the street column ("#4B", "2ND FL", "LOT 12") is not
-  always moved to the unit.
-- It does not check or correct apartment and unit numbers.
+- It does not check that an apartment or unit number exists.
 - If the street in your file is not in your ZIP or city, and a street
   with a similar name is ("HILL LN" and "HILLTOP LN"), the tool can change
   it automatically. The street in your file can be a real street in a
   different town.
+- PO boxes and rural routes ("PO BOX 12", "RR 2 BOX 5") have the status
+  INCOMPLETE. The tool cannot check them with the NYS data.
+- A fraction in the house number ("123 1/2 MAIN ST") and a house number
+  without a space ("123MAIN ST") are not read correctly from the street column.
 
 ### Measured results (14 December 2026)
 
@@ -387,6 +432,11 @@ upper limit of the 95% interval is 2.9 in 10,000). All 5 are in one kind
 of error: two digits of the house number swapped. For the 16 other kinds
 of error together, there are 0 wrong results in 40,489 automatic results.
 **Show Wrong Rows.bat** lists the wrong rows without house numbers.
+
+In all 5 rows, the street is one street in two ZIP codes of one city,
+and the swapped house number exists in the other ZIP. The tool read
+this as a wrong ZIP. Rule 10 in "How the tool decides" is for this case.
+Steps 2b and 2c and rule 10 are newer than these measurements.
 
 ## NYC PAD (strongly recommended for NYC addresses)
 

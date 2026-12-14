@@ -50,8 +50,9 @@ HOLD_WORD = "the street names differ by a whole word"
 HOLD_LETTER = "a one-letter part of the street name is different"
 HOLD_OTHER_TOWN = "the address is in another town with a similar ZIP code"
 HOLD_NO_CITY = "the ZIP code is different and there is no city to confirm it"
+HOLD_ZIP_HAS_STREET = "the ZIP code in the file has this street and house numbers near this one"
 HOLDS = (HOLD_STREET_EXISTS, HOLD_DIRECTION, HOLD_DIRECTION_CHOICE, HOLD_WORD, HOLD_LETTER,
-         HOLD_OTHER_TOWN, HOLD_NO_CITY)
+         HOLD_OTHER_TOWN, HOLD_NO_CITY, HOLD_ZIP_HAS_STREET)
 
 
 @dataclass
@@ -85,6 +86,7 @@ class Result:
     candidates: list[Candidate] = field(default_factory=list)
     source: str = ""
     reason: str = ""
+    unit: str = ""  # unit text that the matcher found at the end of the street column
 
 
 def decide(cands: list[Candidate], source: str, fail_reason: str) -> Result:
