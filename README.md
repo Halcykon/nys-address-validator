@@ -348,22 +348,31 @@ data. Work on them is in progress.
   it automatically. The street in your file can be a real street in a
   different town.
 
-### Measured results (14 December 2026, before the safety rules)
+### Measured results (14 December 2026)
 
 Measured with `scripts/phase0_probes.py` on the NYS Address Points
-(5,623,311 addresses) and PAD 26C, before the REVIEW-only rules 7 to 9
-in "How the tool decides":
+(5,623,311 addresses) and PAD 26C. "Before" is the tool without the
+REVIEW-only rules 7 to 9 in "How the tool decides". "After" is the tool
+with these rules.
 
-- Look-alike streets: 321 of 344 test addresses were changed to the
-  other street automatically.
-- Other town with a similar ZIP code: 100 of 100 were moved automatically.
-- A letter in the ZIP code: 100 of 100 were read as a different ZIP.
-- Ordinary errors on real addresses (1,633 addresses, 17 kinds of
-  error): 1,395 correct, 17 correct with the unit lost, 5 wrong, 208
-  REVIEW, 8 not found.
+| Test | Before | After |
+|---|---|---|
+| Look-alike streets: changed to the other street automatically | 321 of 344 | 0 of 344 |
+| Other town with a similar ZIP code: moved automatically | 100 of 100 | 0 of 100 |
+| A letter in the ZIP code: read as a different ZIP | 100 of 100 | 0 of 100 |
+| Ordinary errors, 1,633 real addresses with one error: correct | 1,395 | 1,376 |
+| Ordinary errors: correct, but the unit was lost | 17 | 0 |
+| Ordinary errors: wrong address | 5 | 1 |
+| Ordinary errors: REVIEW | 208 | 248 |
+| Ordinary errors: not found | 8 | 8 |
 
-The REVIEW-only rules are for the first three items. A new measurement
-with the rules is not in this file yet.
+The one wrong address after the rules is a record of the reference data
+with unit text in its street name ("CAMPING LOOP ROAD SITE A10"). The
+tool matched it to "CAMPING LOOP ROAD" at the same house number and ZIP.
+
+1,377 automatic results are not sufficient to show a wrong-fix rate of
+1 in 10,000. **Run Large Accuracy Test.bat** runs the same test with
+3,000 addresses for each kind of error.
 
 ## NYC PAD (strongly recommended for NYC addresses)
 
@@ -462,6 +471,8 @@ tests/                       Unit tests and the accuracy test
 ## Phase 0 probes (accuracy work)
 
 Double-click **Run Phase 0 Probes.bat** (or run `python scripts/phase0_probes.py`).
+**Run Large Accuracy Test.bat** runs the same probes with 3,000 test addresses
+for each kind of ordinary error. It can take a long time.
 The script changes nothing. It makes test addresses from the reference
 data, runs them through the validator, and writes `phase0_output\phase0_report.html`.
 The report has street names, cities, and ZIP codes, and no house numbers.

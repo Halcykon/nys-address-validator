@@ -57,6 +57,22 @@ def _street_score(a: str, b: str) -> float:
 
 
 _DIRS = set(DIRECTIONS.values())
+_TYPES = set(SUFFIXES.values())
+# Street types that are (almost) never a word of the name itself. "HILL",
+# "PARK", "VIEW", "LAKE" are also in the USPS suffix list, but they are
+# often the last word of a name ("FOREST HILL RD").
+_PURE_TYPES = {"ST", "AVE", "RD", "DR", "LN", "CT", "PL", "BLVD", "PKWY", "TER", "CIR", "HWY",
+               "WAY", "TRL", "TPKE", "EXPY"}
+
+
+def _only_type_missing(short: list[str], long: list[str]) -> bool:
+    """long is short plus a street type at the end: 'FOREST HILL' / 'FOREST HILL RD'.
+
+    Not true for 'WASHINGTON AVE' / 'WASHINGTON AVE EXT': the short name has
+    its street type, and the extension is a different street.
+    """
+    return (len(long) == len(short) + 1 and long[:-1] == short and long[-1] in _TYPES
+            and long[-1] != "EXT" and short[-1] not in _PURE_TYPES)
 
 
 @lru_cache(maxsize=200_000)
@@ -87,7 +103,7 @@ def name_hold(typed: str, cand: str, others=()) -> str:
       - one more whole word             WASHINGTON AVE / WASHINGTON AVE EXT
       - a direction added or removed, when the area (others) has a second
         street with that name          MAIN ST -> N MAIN ST, and S MAIN ST exists
-    A missing street type (MAIN / MAIN ST) is not held.
+    A missing street type (MAIN / MAIN ST, FOREST HILL / FOREST HILL RD) is not held.
     """
     if typed == cand:
         return ""
@@ -106,8 +122,11 @@ def name_hold(typed: str, cand: str, others=()) -> str:
         return ""
     # Compare whole words. A street type inside a name can be long or short
     # in a key ("WASHINGTON AVENUE EXT"), so use its short form here.
-    ta = {SUFFIXES.get(t, t) for t in typed.split()}
-    tb = {SUFFIXES.get(t, t) for t in cand.split()}
+    la = [SUFFIXES.get(t, t) for t in typed.split()]
+    lb = [SUFFIXES.get(t, t) for t in cand.split()]
+    if _only_type_missing(la, lb) or _only_type_missing(lb, la):
+        return ""
+    ta, tb = set(la), set(lb)
     if (ta < tb or tb < ta) and street_base(typed) != street_base(cand):
         return HOLD_WORD
     return ""

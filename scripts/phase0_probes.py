@@ -172,15 +172,24 @@ def first_row(con, sql: str, params: list) -> tuple | None:
     return rows[0] if rows else None
 
 
-def run(matcher: StatewideMatcher, cases: list[dict], one_line: bool = False) -> None:
+def run(matcher: StatewideMatcher, cases: list[dict], one_line: bool = False, log=None) -> None:
     """Run the cases through the validator. Adds the result to each case."""
     if not cases:
         return
+    shown = [0]
+
+    def progress(fraction: float) -> None:
+        step = int(fraction * 10)
+        if log and len(cases) >= 5000 and step > shown[0]:
+            shown[0] = step
+            log(f"  validating: {step * 10}% of {len(cases):,} test addresses")
+
     if one_line:
-        out = validate(pd.DataFrame([{"a": c["full"]} for c in cases]), MAPPING_ONE_LINE, matcher)
+        out = validate(pd.DataFrame([{"a": c["full"]} for c in cases]), MAPPING_ONE_LINE, matcher,
+                       progress=progress)
     else:
         df = pd.DataFrame([{"h": c["house"], "s": c["street"], "c": c["city"], "z": c["zip"]} for c in cases])
-        out = validate(df, MAPPING, matcher)
+        out = validate(df, MAPPING, matcher, progress=progress)
     for c, o in zip(cases, out.itertuples()):
         c["status"] = o.status
         c["std_house"] = o.std_house or ""
@@ -331,6 +340,10 @@ NEAR_KEYS = {"Q": "WA", "W": "QES", "E": "WRD", "R": "ETF", "T": "RYG", "Y": "TU
              "G": "FTHB", "H": "GYJN", "J": "HUKM", "K": "JIL", "L": "KOP", "Z": "AX", "X": "ZSC",
              "C": "XDV", "V": "CFB", "B": "VGN", "N": "BHM", "M": "NJ"}
 UNIT_TEXTS = [" APT 4B", " #4B", " UNIT 12", " 2ND FL"]
+# Words that show unit text inside a street name of the reference data
+# ("CAMPING LOOP ROAD SITE A10"). Such a record is not a fair test address:
+# the same place is often in the data a second time without that text.
+UNIT_WORDS = {"SITE", "LOT", "UNIT", "APT", "TRLR", "TRAILER", "BLDG", "STE", "SUITE", "RM", "FL"}
 
 
 def one_edit(word: str, rng: random.Random) -> str | None:
@@ -477,26 +490,43 @@ OUTCOMES = ["correct", "correct, unit lost", "wrong address", "review: option 1"
             "review: not offered", "not found"]
 
 
-def sample_addresses(m: StatewideMatcher, rng: random.Random, n: int) -> list[dict]:
-    """Real addresses from the reference data, from many ZIP codes."""
+def sample_addresses(m: StatewideMatcher, rng: random.Random, n: int, log=print) -> tuple[list[dict], int]:
+    """Real addresses from the reference data, from many ZIP codes.
+
+    Returns the addresses and the number of records that were not used
+    because their street name has unit text (see UNIT_WORDS).
+    """
     zips = sorted(z for z, names in m.by_zip.items() if len(z) == 5 and z.isdigit() and names)
     rng.shuffle(zips)
     out: list[dict] = []
-    for k in range(n * 4):
-        if len(out) >= n or not zips:
-            break
-        z = zips[k % len(zips)]
-        key = rng.choice(m.by_zip[z])
-        rows = sorted(r for r in m.con.execute(
-            "SELECT house, street_display, city_display, city_key FROM addresses "
-            "WHERE zip = ? AND street_key = ? AND city_display <> ''", [z, key]).fetchall()
-            if r[0].isdigit())
-        if not rows:
-            continue
-        h, disp, city, ckey = rng.choice(rows)
-        if street_key(disp) == key:
-            out.append({"house": h, "street": disp, "key": key, "city": city, "city_key": ckey, "zip": z})
-    return out
+    seen: set[tuple] = set()
+    unit_text = 0
+    rounds = 0
+    while zips and len(out) < n and rounds < 6:
+        rounds += 1
+        per_zip = max(1, -(-(n - len(out)) // len(zips)))  # addresses to take from each ZIP
+        for z in zips:
+            if len(out) >= n:
+                break
+            rows = sorted(r for r in m.con.execute(
+                "SELECT house, street_key, street_display, city_display, city_key FROM addresses "
+                "WHERE zip = ? AND city_display <> ''", [z]).fetchall() if r[0].isdigit())
+            taken = 0
+            for h, key, disp, city, ckey in rng.sample(rows, min(len(rows), per_zip * 3)):
+                if taken >= per_zip or len(out) >= n:
+                    break
+                if (h, key, z) in seen or street_key(disp) != key:
+                    continue
+                if UNIT_WORDS & set(_clean(disp).split()):
+                    unit_text += 1
+                    continue
+                seen.add((h, key, z))
+                taken += 1
+                out.append({"house": h, "street": disp, "key": key, "city": city, "city_key": ckey, "zip": z})
+                if len(out) % 2000 == 0:
+                    log(f"  {len(out):,} of {n:,} real addresses sampled")
+    rng.shuffle(out)
+    return out, unit_text
 
 
 def option_is(option: str, c: dict) -> bool:
@@ -531,8 +561,8 @@ def upper95(k: int, n: int) -> float | None:
 
 
 def probe_ordinary(m: StatewideMatcher, rng: random.Random, per_family: int, log=print) -> dict:
-    pool = sample_addresses(m, rng, per_family * 8)
-    log(f"  {len(pool)} real addresses sampled")
+    pool, unit_text = sample_addresses(m, rng, per_family * (8 if per_family <= 200 else 3), log)
+    log(f"  {len(pool):,} real addresses sampled")
     cases: list[dict] = []
     skipped_real = 0
     for f_index, (name, form, fn) in enumerate(FAMILIES):
@@ -564,8 +594,9 @@ def probe_ordinary(m: StatewideMatcher, rng: random.Random, per_family: int, log
             c["full"] = f'{c["house"]} {c["street"]}, {c["city"]}, NY {c["zip"]}'
             cases.append(c)
             n += 1
-    run(m, [c for c in cases if c["form"] == "split"])
-    run(m, [c for c in cases if c["form"] == "one line"], one_line=True)
+    log(f"  {len(cases):,} test addresses made")
+    run(m, [c for c in cases if c["form"] == "split"], log=log)
+    run(m, [c for c in cases if c["form"] == "one line"], one_line=True, log=log)
     by_family = {}
     for name, form, _ in FAMILIES:
         sub = [c for c in cases if c["kind"] == name]
@@ -581,6 +612,7 @@ def probe_ordinary(m: StatewideMatcher, rng: random.Random, per_family: int, log
     return {"tried": len(cases), "seen": total["wrong address"], "total": total, "auto_results": auto,
             "wrong_fix_rate": (total["wrong address"] / auto) if auto else None,
             "wrong_fix_rate_upper95": up, "typos_that_made_a_real_street": skipped_real,
+            "reference_records_with_unit_text_not_used": unit_text,
             "by_family": by_family, "cases": cases}
 
 
@@ -628,6 +660,7 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
     pct = lambda v: "n/a" if v is None else f"{100 * v:.2f}%"  # noqa: E731
     od_rate, od_upper = pct(od["wrong_fix_rate"]), pct(od["wrong_fix_rate_upper95"])
     od_wrong, od_auto, od_skipped = od["seen"], od["auto_results"], od["typos_that_made_a_real_street"]
+    od_unit_text = od["reference_records_with_unit_text_not_used"]
     kinds = [[k, v["tried"], v["seen"]] for k, v in la["by_kind"].items()]
     la_rows = [[c["kind"], c["street"], c["other_street"], c["city"], c["zip"], c["score"], c["status"],
                 c["std_street"], _yes(c["seen"])]
@@ -666,6 +699,7 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
                        "Result street", "Result ZIP", "Outcome"], od_bad[:EXAMPLES_IN_REPORT]) + more(od_bad)
     m_made, m_db, m_src = e(meta["made"]), e(meta["db"]), e(meta["source_file"])
     m_built, m_count, m_pad, m_seed = e(meta["built_at"]), e(meta["address_count"]), e(meta["pad"]), meta["seed"]
+    m_cases = meta["ordinary_cases"]
     zl_status = e(json.dumps(zl["without_city_status"]))
     la_zips, la_pairs, nz_groups = la["zips_scanned"], la["pairs_found"], nz["groups_found"]
     zl_ok, zl_tried, ss_same, ss_tried = zl["with_city_correct"], zl["tried"], ss["tried"] - ss["seen"], ss["tried"]
@@ -685,7 +719,8 @@ td{{font-family:Consolas,"Courier New",monospace}} tr:last-child td{{border-bott
 </style></head><body><main>
 <h1>Phase 0 probe report</h1>
 <p class="note">Made {m_made} · database {m_db} · source file {m_src} ·
-built {m_built} · {m_count} addresses · NYC PAD {m_pad} · seed {m_seed}</p>
+built {m_built} · {m_count} addresses · NYC PAD {m_pad} · seed {m_seed} ·
+{m_cases} test addresses for each kind of error in probe C</p>
 <div class="box"><p><b>This file has no house numbers.</b> It has street names, cities, and ZIP codes from
 the reference data. You can send it back. The file phase0_details.csv has the full test addresses.
 Keep that file on this computer.</p></div>
@@ -719,7 +754,9 @@ Without the city, the statuses were: {zl_status}.</p>
 <p>Each test address is a real address from the reference data with one error added, so the right
 answer is known. Wrong-fix rate: {od_wrong} of {od_auto} VALID or FIXED results were not the true
 address ({od_rate}; upper limit of the 95% interval: {od_upper}). {od_skipped} typos were not used
-because the typo made a different real street in the same area (that case is probe A1).</p>
+because the typo made a different real street in the same area (that case is probe A1).
+{od_unit_text} reference records were not used because their street name has unit text
+(for example "SITE A10").</p>
 {t_od}
 <p>Rows with a wrong address, or a REVIEW without the right answer:</p>
 {t_od_bad}
@@ -740,7 +777,7 @@ def write_details(path: Path, res: dict) -> None:
 
 
 def run_probes(db: Path, out_dir: Path, max_zips: int = 300, max_cases: int = 100,
-               seed: int = 20261214, log=print) -> dict:
+               seed: int = 20261214, log=print, ordinary_cases: int | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     m = StatewideMatcher(db)
     try:
@@ -762,13 +799,14 @@ def run_probes(db: Path, out_dir: Path, max_zips: int = 300, max_cases: int = 10
         zl = probe_zip_letters(m, random.Random(seed + 2), max_cases)
         ss = probe_same_street()
         log("Probe C: ordinary errors on real addresses ...")
-        od = probe_ordinary(m, random.Random(seed + 3), max_cases, log)
+        od = probe_ordinary(m, random.Random(seed + 3), ordinary_cases or max_cases, log)
         res = {"lookalike": la, "nearby_zip": nz, "zip_letters": zl, "same_street": ss, "ordinary": od}
         meta = {"made": dt.datetime.now().isoformat(timespec="seconds"), "db": db.name,
                 "source_file": m.meta.get("source_file", ""), "built_at": m.meta.get("built_at", ""),
                 "address_count": m.meta.get("address_count", ""),
                 "pad": f"yes ({pad_ranges:,} ranges, {pad_names:,} street names)" if m.pad else "no",
-                "seed": seed, "max_zips": max_zips, "max_cases": max_cases}
+                "seed": seed, "max_zips": max_zips, "max_cases": max_cases,
+                "ordinary_cases": ordinary_cases or max_cases}
     finally:
         m.con.close()
     write_report(out_dir / "phase0_report.html", meta, res)
@@ -797,6 +835,9 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "phase0_output")
     ap.add_argument("--zips", type=int, default=300, help="ZIP codes to scan for look-alike streets")
     ap.add_argument("--cases", type=int, default=100, help="most test addresses for each group")
+    ap.add_argument("--ordinary-cases", type=int, default=None,
+                    help="test addresses for each kind of error in probe C (default: the same as --cases). "
+                         "Use 3000 for the large accuracy test.")
     ap.add_argument("--seed", type=int, default=20261214)
     ap.add_argument("--no-open", action="store_true", help="do not open the report in the browser")
     a = ap.parse_args()
@@ -811,7 +852,7 @@ def main() -> None:
                 db = sample
     if not db.exists():
         raise SystemExit(f"Database not found: {db}. Run \"Build Reference.bat\" first.")
-    run_probes(db, a.out, a.zips, a.cases, a.seed)
+    run_probes(db, a.out, a.zips, a.cases, a.seed, ordinary_cases=a.ordinary_cases)
     if not a.no_open:
         try:
             import webbrowser

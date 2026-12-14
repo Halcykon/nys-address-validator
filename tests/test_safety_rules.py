@@ -74,6 +74,11 @@ def test_name_hold():
     # Not held: typos, a missing street type, the same words in another order.
     assert name_hold("WAHSINGTON AVE", "WASHINGTON AVE") == ""
     assert name_hold("MAIN", "MAIN ST") == ""
+    # The last word of the name is also a USPS street type (HILL, VIEW, RIDGE).
+    assert name_hold("FOREST HL", "FOREST HILL RD") == ""
+    assert name_hold("LAKE VW", "LAKE VIEW AVE") == ""
+    assert name_hold("MAIN ST", "MAIN ST EXT") == HOLD_WORD
+    assert name_hold("MAIN ST 4B", "MAIN ST") == HOLD_WORD   # unit text in the street: ask, do not drop it
     assert name_hold("MAIN ST N", "N MAIN ST") == ""
     assert name_hold("MAINST", "MAIN ST") == ""
 
