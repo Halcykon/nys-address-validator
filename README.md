@@ -370,9 +370,23 @@ The one wrong address after the rules is a record of the reference data
 with unit text in its street name ("CAMPING LOOP ROAD SITE A10"). The
 tool matched it to "CAMPING LOOP ROAD" at the same house number and ZIP.
 
-1,384 automatic results are not sufficient to show a wrong-fix rate of
-1 in 10,000. **Run Large Accuracy Test.bat** runs the same test with
-3,000 addresses for each kind of error.
+Large test with the rules (**Run Large Accuracy Test.bat**, 47,621 real
+addresses with one error, 17 kinds of error):
+
+| Result | Rows |
+|---|---|
+| Correct (VALID or FIXED) | 40,489 |
+| Wrong address | 5 |
+| REVIEW, the right answer is option 1 | 5,494 |
+| REVIEW, the right answer is option 2 or 3 | 970 |
+| REVIEW, the right answer is not an option | 467 |
+| Not found | 196 |
+
+The wrong-fix rate is 5 of 40,494 automatic results (1.2 in 10,000; the
+upper limit of the 95% interval is 2.9 in 10,000). All 5 are in one kind
+of error: two digits of the house number swapped. For the 16 other kinds
+of error together, there are 0 wrong results in 40,489 automatic results.
+**Show Wrong Rows.bat** lists the wrong rows without house numbers.
 
 ## NYC PAD (strongly recommended for NYC addresses)
 
@@ -472,7 +486,9 @@ tests/                       Unit tests and the accuracy test
 
 Double-click **Run Phase 0 Probes.bat** (or run `python scripts/phase0_probes.py`).
 **Run Large Accuracy Test.bat** runs the same probes with 3,000 test addresses
-for each kind of ordinary error. It can take a long time.
+for each kind of ordinary error (about 20 minutes on the full NYS data).
+**Show Wrong Rows.bat** lists the rows with a wrong address from the last run,
+without house numbers. It takes a few seconds.
 The script changes nothing. It makes test addresses from the reference
 data, runs them through the validator, and writes `phase0_output\phase0_report.html`.
 The report has street names, cities, and ZIP codes, and no house numbers.

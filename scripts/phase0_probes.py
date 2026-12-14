@@ -39,6 +39,7 @@ import html
 import json
 import math
 import random
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -61,6 +62,7 @@ MAPPING = {"house": "h", "street": "s", "city": "c", "zip": "z",
 MAPPING_ONE_LINE = {"full": "a", "house": None, "street": None, "city": None, "zip": None,
                     "unit": None, "state": None}
 AUTO = (VALID, FIXED)
+HOUSE_IN_TEXT = re.compile(r"house [^\s;]+ -> [^\s;]+")  # the report has no house numbers
 DIR_TOKENS = set(DIRECTIONS.values())
 EXAMPLES_IN_REPORT = 25
 
@@ -653,10 +655,14 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
     ]
     od_rows = [[name, f["form"], f["tried"]] + [f[o] for o in OUTCOMES] for name, f in od["by_family"].items()]
     od_rows.append(["ALL", "", od["tried"]] + [od["total"][o] for o in OUTCOMES])
-    od_bad = [[c["kind"], c["true_street"], c["street"] if c["form"] == "split" else "(one line)",
-               c["true_city"], c["true_zip"], c["zip"], c["status"], c["std_street"], c["std_zip"], c["outcome"]]
-              for c in od["cases"] if c["outcome"] in ("wrong address", "review: not offered")]
-    od_bad.sort(key=lambda r: (r[9], r[0]))
+    def bad_rows(outcome_name: str) -> list[list]:
+        rows = [[c["kind"], c["true_street"], c["street"] if c["form"] == "split" else "(one line)",
+                 c["true_city"], c["true_zip"], c["zip"], c["status"], c["std_street"], c["std_zip"],
+                 HOUSE_IN_TEXT.sub("house # -> #", c["reason"])]
+                for c in od["cases"] if c["outcome"] == outcome_name]
+        return sorted(rows, key=lambda r: (r[0], r[4]))
+
+    od_wrong_rows, od_bad = bad_rows("wrong address"), bad_rows("review: not offered")
     pct = lambda v: "n/a" if v is None else f"{100 * v:.2f}%"  # noqa: E731
     od_rate, od_upper = pct(od["wrong_fix_rate"]), pct(od["wrong_fix_rate_upper95"])
     od_wrong, od_auto, od_skipped = od["seen"], od["auto_results"], od["typos_that_made_a_real_street"]
@@ -695,8 +701,10 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
     t_od = _table(["Error", "Input", "Tried", "Correct (VALID or FIXED)", "Correct, unit lost", "Wrong address",
                    "Review: answer is option 1", "Review: answer is option 2-3", "Review: answer not offered",
                    "Not found"], od_rows)
-    t_od_bad = _table(["Error", "True street", "Typed street", "City", "True ZIP", "Typed ZIP", "Status",
-                       "Result street", "Result ZIP", "Outcome"], od_bad[:EXAMPLES_IN_REPORT]) + more(od_bad)
+    bad_header = ["Error", "True street", "Typed street", "City", "True ZIP", "Typed ZIP", "Status",
+                  "Result street", "Result ZIP", "Reason"]
+    t_od_wrong = _table(bad_header, od_wrong_rows[:200])  # all of them: these are the rows that matter
+    t_od_bad = _table(bad_header, od_bad[:EXAMPLES_IN_REPORT]) + more(od_bad)
     m_made, m_db, m_src = e(meta["made"]), e(meta["db"]), e(meta["source_file"])
     m_built, m_count, m_pad, m_seed = e(meta["built_at"]), e(meta["address_count"]), e(meta["pad"]), meta["seed"]
     m_cases = meta["ordinary_cases"]
@@ -758,7 +766,9 @@ because the typo made a different real street in the same area (that case is pro
 {od_unit_text} reference records were not used because their street name has unit text
 (for example "SITE A10").</p>
 {t_od}
-<p>Rows with a wrong address, or a REVIEW without the right answer:</p>
+<p>Rows with a wrong address (VALID or FIXED, but not the true address):</p>
+{t_od_wrong}
+<p>REVIEW rows where the right answer was not one of the options:</p>
 {t_od_bad}
 </main></body></html>
 """
