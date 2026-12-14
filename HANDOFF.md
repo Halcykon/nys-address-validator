@@ -5,7 +5,8 @@ work. Read this file first, then `README.md` ("How the spell check works" and
 "How the tool decides"), then the plan page.
 
 - Fork with the work: `f-omni/nys-address-validator` (upstream: `Halcykon/nys-address-validator`)
-- Branch: `phase3-spelling-units` (contains Phase 0, 2 and 3). `main` is unchanged.
+- Pull request 1 (Phases 0, 2 and 3) is merged into `main` of the fork. Start new work on a new branch from `main` and open a pull request.
+- The upstream repository does not have this work. A pull request to it is the owner's decision.
 - Plan page (owner only): https://claude.ai/artifact/YCb9hDFXyqX7FgvMvAmqGr
   Change it with small edits only. Do not publish it again from a local copy.
 
