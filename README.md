@@ -191,6 +191,131 @@ The values in it do not change.
 A wrong automatic fix is worse than a REVIEW row, so the rules are strict.
 On the synthetic test set: 95% of typo rows are fixed automatically, and 0 rows are fixed wrongly.
 
+## How the spell check works
+
+The tool does not use a word dictionary. It compares each address with
+the official address data. A street name is "correct" when it is in the
+data for that ZIP code or city. The steps below are in the order that
+the tool uses them. The code is in `validator/normalize.py`,
+`validator/statewide_duckdb.py`, and `validator/classify.py`.
+
+### Step 1: Write both sides in the same format
+
+The tool changes your address and the official addresses to the same
+simple format (a "key") before it compares them. Many differences are
+format differences, not typos, and this step removes them.
+
+| Rule | Example |
+|---|---|
+| Upper case, no punctuation | `St. Mark's Pl.` becomes `ST MARKS PL` |
+| USPS street suffix abbreviations (Publication 28) | `STREET`, `STR`, `STRT` become `ST`; `AVENUE`, `AV`, `AVENU` become `AVE` |
+| Direction abbreviations at the start or the end | `WEST 42 ST` becomes `W 42 ST`; `PARK AVENUE SOUTH` becomes `PARK AVE S` |
+| Ordinal numbers | `42ND` becomes `42`; `FIFTH` becomes `5` (FIRST to TWELFTH) |
+| Common first words | `SAINT` becomes `ST`, `MOUNT` becomes `MT`, `FORT` becomes `FT` |
+| House numbers | Leading zeros removed (`0012` becomes `12`); `37-15` and `12A` stay |
+| ZIP codes | First 5 digits; a lost leading zero is added (`6390` becomes `06390`) |
+
+### Step 2: Exact match
+
+If the house number, street key, and ZIP are in the data, the address is
+VALID. If the house number, street key, and city are in the data with a
+different ZIP, the tool corrects the ZIP. It also looks for the same
+house number and street in ZIP codes with the same first 3 digits.
+
+### Step 3: Typos in the street name (similarity score)
+
+The tool compares your street key with each street in the same ZIP code
+or city. It does not compare with streets in other areas. For each pair
+it calculates a score from 0 to 1. The score is the larger of these two
+measures (library: `rapidfuzz`):
+
+- **Jaro-Winkler similarity.** It counts the letters that the two names
+  share in almost the same position, and it lowers the score for letters
+  in a different order. It gives extra weight to names that start with
+  the same letters, because typos are less frequent at the start of a
+  word. This measure finds a missing letter, an extra letter, a wrong
+  letter, and two letters in the wrong order (`STAET` and `STATE`).
+- **Token sort ratio.** It puts the words of each name in alphabetical
+  order and then compares the two texts. This measure finds words in a
+  different order (`MAIN ST N` and `N MAIN ST`).
+
+Then the tool applies three rules to the score:
+
+| Situation | Rule | Reason |
+|---|---|---|
+| Your street has no suffix (`MAIN` and `MAIN ST`) | Score is at least 0.96 | It is safe to add a missing suffix |
+| The two suffixes are different (`STATE ST` and `STATE AVE`) | Score is at most 0.90 | These are usually two real streets |
+| The numbers are different (`W 42 ST` and `W 24 ST`) | Score is at most 0.85 | These are two different streets |
+
+A street is a candidate only if its score is 0.80 or more **and** your
+house number is on that street in the data. The house number check
+removes most streets that only look similar.
+
+### Step 4: Typos in the city, the ZIP, and the house number
+
+- **City.** If the city is not in the data, the tool uses the closest
+  known city name with a Jaro-Winkler score of 0.90 or more (`BROOKLN`
+  becomes `BROOKLYN`). This lowers the score of the address by 0.02.
+- **ZIP.** A ZIP that is different from the ZIP in the data lowers the
+  score by 0.02. The tool shows the change in the `reason` column.
+- **House number.** If the street is correct (score 0.95 or more) but the
+  house number is not on it, the tool looks for known house numbers on
+  that street that are one typo away: one digit added, removed, or
+  changed (Levenshtein distance 1), or two digits in the wrong order
+  (`1243` and `1234`). These are always REVIEW. The tool never changes a
+  house number automatically.
+
+### Step 5: Street names that sound the same
+
+If no street has a similar spelling, the tool looks for a street that
+sounds the same (library: `jellyfish`, Metaphone codes). Metaphone
+changes each word to a short code for its sound in English, so
+`KATHERINE` and `CATHERINE` get the same code. The tool makes the code
+from the street name without its suffix. Numbers stay as they are. A
+sound-alike match has a score of 0.85, so it is always REVIEW
+(`LUCAUT LN` for `LOOKOUT LN`).
+
+### Step 6: NYC street names (PAD)
+
+In New York City, the PAD Street Name Dictionary gives all the official
+names of a street. The tool accepts an alias in its own borough
+(`6 AVENUE` is `AVENUE OF THE AMERICAS`). It uses the same similarity
+score as in step 3 for typos in NYC street names, and a candidate needs
+a PAD house-number range that contains the house number.
+
+### Step 7: FIXED or REVIEW
+
+The tool puts the candidates in order of score and then decides:
+
+| Result | Condition |
+|---|---|
+| FIXED | The best score is 0.92 or more, **and** it is at least 0.04 higher than the next candidate, **and** the house number did not change |
+| REVIEW | A candidate has a score of 0.80 or more, but one of the conditions for FIXED is not true. The tool shows up to 3 options |
+| Not found | No candidate has a score of 0.80 or more |
+
+The `reason` column shows each change (for example
+`street 'STAET STREET' -> 'STATE STREET'` or `ZIP 10063 -> 10036`), and the
+`confidence` column shows the score.
+
+### What the spell check does not do (known limits)
+
+Work on these items is in progress. The script
+`scripts/phase0_probes.py` measures them on the real data.
+
+- It does not know that a typed street is already a real street. If the
+  house number is not on that street, but it is on a street with a
+  similar name ("Clinton St" and "Clifton St"), the tool can change the
+  street automatically. The planned rule sends these rows to REVIEW.
+- It has no rule for different directions ("N Main St" and "S Main St").
+- The search in ZIP codes with the same first 3 digits does not check
+  the city.
+- A letter in a ZIP code ("1220O") is removed, and the ZIP can become a
+  different ZIP.
+- Some spellings of the same street do not get the same key: highway
+  names ("RT 9" and "STATE ROUTE 9"), numbers as words ("THIRTEENTH ST"),
+  and names with or without a space ("VAN BUREN" and "VANBUREN").
+- It does not check or correct apartment and unit numbers.
+
 ## NYC PAD (strongly recommended for NYC addresses)
 
 The public NYS Address Points file has almost no addresses in the five
