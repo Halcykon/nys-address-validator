@@ -360,17 +360,17 @@ with these rules.
 | Look-alike streets: changed to the other street automatically | 321 of 344 | 0 of 344 |
 | Other town with a similar ZIP code: moved automatically | 100 of 100 | 0 of 100 |
 | A letter in the ZIP code: read as a different ZIP | 100 of 100 | 0 of 100 |
-| Ordinary errors, 1,633 real addresses with one error: correct | 1,395 | 1,376 |
+| Ordinary errors, 1,633 real addresses with one error: correct | 1,395 | 1,383 |
 | Ordinary errors: correct, but the unit was lost | 17 | 0 |
 | Ordinary errors: wrong address | 5 | 1 |
-| Ordinary errors: REVIEW | 208 | 248 |
+| Ordinary errors: REVIEW | 208 | 241 |
 | Ordinary errors: not found | 8 | 8 |
 
 The one wrong address after the rules is a record of the reference data
 with unit text in its street name ("CAMPING LOOP ROAD SITE A10"). The
 tool matched it to "CAMPING LOOP ROAD" at the same house number and ZIP.
 
-1,377 automatic results are not sufficient to show a wrong-fix rate of
+1,384 automatic results are not sufficient to show a wrong-fix rate of
 1 in 10,000. **Run Large Accuracy Test.bat** runs the same test with
 3,000 addresses for each kind of error.
 
