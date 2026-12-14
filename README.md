@@ -425,6 +425,10 @@ The probes check these cases:
 - The house number is only in a different town with the same first 3 ZIP digits.
 - A letter in the ZIP code ("1220O").
 - Two spellings of the same street that get different keys ("RT 9" and "STATE ROUTE 9").
+- Ordinary errors on real addresses, where the right answer is known (typing
+  errors in the street name, a missing street type, a wrong ZIP, a city typo,
+  unit text in the street column, one-line input). This is the baseline: how
+  many the tool corrects, sends to REVIEW, or gets wrong.
 
 ## Planned next steps
 

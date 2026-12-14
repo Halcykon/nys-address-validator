@@ -18,6 +18,10 @@ Probes:
   A4     Letters in a ZIP (1220O, l2207). Finding seen = the ZIP becomes a
          different 5-digit ZIP without a warning.
   B      Street names that mean the same street but get different keys.
+  C      Ordinary errors on real addresses, where the right answer is known
+         (one-letter typos, missing suffix, wrong ZIP, city typo, ...). This
+         is the baseline: how many the validator corrects, sends to REVIEW,
+         or gets wrong today.
 
 Output (in the folder phase0_output):
   phase0_report.html   Summary. It has street names, cities, and ZIP codes
@@ -33,6 +37,7 @@ import csv
 import datetime as dt
 import html
 import json
+import math
 import random
 import sys
 from collections import defaultdict
@@ -46,12 +51,15 @@ from rapidfuzz import fuzz, process  # noqa: E402
 from rapidfuzz.distance import JaroWinkler  # noqa: E402
 
 from validator.classify import AUTO_FIX_MIN, FIXED, VALID  # noqa: E402
-from validator.normalize import DIRECTIONS, street_base, street_key, zip_key  # noqa: E402
+from validator.normalize import (DIRECTIONS, SUFFIXES, WORD_ORDINALS, _clean, city_key,  # noqa: E402
+                                 house_key, street_base, street_key, zip_key)
 from validator.pipeline import validate  # noqa: E402
 from validator.statewide_duckdb import StatewideMatcher, _street_score  # noqa: E402
 
 MAPPING = {"house": "h", "street": "s", "city": "c", "zip": "z",
            "unit": None, "state": None, "full": None}
+MAPPING_ONE_LINE = {"full": "a", "house": None, "street": None, "city": None, "zip": None,
+                    "unit": None, "state": None}
 AUTO = (VALID, FIXED)
 DIR_TOKENS = set(DIRECTIONS.values())
 EXAMPLES_IN_REPORT = 25
@@ -164,14 +172,20 @@ def first_row(con, sql: str, params: list) -> tuple | None:
     return rows[0] if rows else None
 
 
-def run(matcher: StatewideMatcher, cases: list[dict]) -> None:
+def run(matcher: StatewideMatcher, cases: list[dict], one_line: bool = False) -> None:
     """Run the cases through the validator. Adds the result to each case."""
     if not cases:
         return
-    df = pd.DataFrame([{"h": c["house"], "s": c["street"], "c": c["city"], "z": c["zip"]} for c in cases])
-    out = validate(df, MAPPING, matcher)
+    if one_line:
+        out = validate(pd.DataFrame([{"a": c["full"]} for c in cases]), MAPPING_ONE_LINE, matcher)
+    else:
+        df = pd.DataFrame([{"h": c["house"], "s": c["street"], "c": c["city"], "z": c["zip"]} for c in cases])
+        out = validate(df, MAPPING, matcher)
     for c, o in zip(cases, out.itertuples()):
         c["status"] = o.status
+        c["std_house"] = o.std_house or ""
+        c["std_unit"] = o.std_unit or ""
+        c["options"] = [o.option_1 or "", o.option_2 or "", o.option_3 or ""]
         c["std_street"] = o.std_street or ""
         c["std_city"] = o.std_city or ""
         c["std_zip"] = o.std_zip or ""
@@ -310,6 +324,266 @@ def probe_same_street() -> dict:
     return {"tried": len(rows), "seen": sum(not r["same"] for r in rows), "rows": rows}
 
 
+# ------------------------------------------------- probe C: ordinary errors
+# Keys next to each key on a QWERTY keyboard (for "wrong key" typos).
+NEAR_KEYS = {"Q": "WA", "W": "QES", "E": "WRD", "R": "ETF", "T": "RYG", "Y": "TUH", "U": "YIJ",
+             "I": "UOK", "O": "IPL", "P": "OL", "A": "QSZ", "S": "AWDX", "D": "SEFC", "F": "DRGV",
+             "G": "FTHB", "H": "GYJN", "J": "HUKM", "K": "JIL", "L": "KOP", "Z": "AX", "X": "ZSC",
+             "C": "XDV", "V": "CFB", "B": "VGN", "N": "BHM", "M": "NJ"}
+UNIT_TEXTS = [" APT 4B", " #4B", " UNIT 12", " 2ND FL"]
+
+
+def one_edit(word: str, rng: random.Random) -> str | None:
+    """One typing error: two letters swapped, a letter missing, doubled, or a wrong key."""
+    for _ in range(12):
+        i = rng.randrange(len(word))
+        kind = rng.choice(["swap", "drop", "double", "wrong key"])
+        if kind == "swap" and i + 1 < len(word) and word[i] != word[i + 1]:
+            return word[:i] + word[i + 1] + word[i] + word[i + 2:]
+        if kind == "drop" and len(word) > 2:
+            return word[:i] + word[i + 1:]
+        if kind == "double":
+            return word[:i] + word[i] + word[i:]
+        if kind == "wrong key" and word[i] in NEAR_KEYS:
+            return word[:i] + rng.choice(NEAR_KEYS[word[i]]) + word[i + 1:]
+    return None
+
+
+def name_token(tokens: list[str], min_len: int = 4) -> int | None:
+    """Index of the longest word of the street name (not a direction, suffix, or number)."""
+    best, last = None, len(tokens) - 1
+    for i, t in enumerate(tokens):
+        if not t.isalpha() or len(t) < min_len or t in WORD_ORDINALS:
+            continue
+        if t in DIRECTIONS and (i == 0 or i == last):
+            continue
+        if t in SUFFIXES and i == last and i > 0:
+            continue
+        if best is None or len(t) > len(tokens[best]):
+            best = i
+    return best
+
+
+def _with(tokens: list[str], i: int, word: str | None) -> dict | None:
+    return None if not word else {"street": " ".join(tokens[:i] + [word] + tokens[i + 1:])}
+
+
+def f_clean(b, t, rng):
+    return {}
+
+
+def f_format(b, t, rng):
+    return {"street": b["key"].lower() + "."}
+
+
+def f_typo1(b, t, rng):
+    i = name_token(t)
+    return None if i is None else _with(t, i, one_edit(t[i], rng))
+
+
+def f_typo2(b, t, rng):
+    i = name_token(t, 6)
+    w = one_edit(t[i], rng) if i is not None else None
+    w = one_edit(w, rng) if w else None
+    return None if not w or w == t[i] else _with(t, i, w)
+
+
+def f_suffix_missing(b, t, rng):
+    return {"street": " ".join(t[:-1])} if len(t) > 1 and t[-1] in SUFFIXES else None
+
+
+def f_suffix_typo(b, t, rng):
+    if len(t) < 2 or t[-1] not in SUFFIXES or len(t[-1]) < 4:
+        return None
+    w = one_edit(t[-1], rng)
+    return None if not w or w in SUFFIXES else _with(t, len(t) - 1, w)
+
+
+def f_space(b, t, rng):
+    spots = [i for i in range(len(t) - 1) if t[i].isalpha() and t[i + 1].isalpha() and len(t[i]) > 1]
+    if not spots:
+        return None
+    i = rng.choice(spots)
+    return {"street": " ".join(t[:i] + [t[i] + t[i + 1]] + t[i + 2:])}
+
+
+def f_cut(b, t, rng):
+    i = name_token(t, 8)
+    return None if i is None else _with(t, i, t[i][: len(t[i]) - rng.choice([2, 3])])
+
+
+def f_direction_missing(b, t, rng):
+    return {"street": " ".join(t[1:])} if len(t) >= 3 and t[0] in DIRECTIONS else None
+
+
+def f_unit(b, t, rng):
+    return {"street": b["street"] + rng.choice(UNIT_TEXTS), "unit_expected": True}
+
+
+def f_house_swap(b, t, rng):
+    h = b["house"]
+    spots = [i for i in range(len(h) - 1) if h[i] != h[i + 1] and not (i == 0 and h[1] == "0")]
+    if not spots:
+        return None
+    i = rng.choice(spots)
+    return {"house": h[:i] + h[i + 1] + h[i] + h[i + 2:]}
+
+
+def f_zip_swap(b, t, rng):
+    z = b["zip"]
+    return {"zip": z[:3] + z[4] + z[3]} if z[3] != z[4] else None
+
+
+def f_zip_digit(b, t, rng):
+    z, i = b["zip"], rng.randrange(1, 5)
+    d = rng.choice([x for x in "0123456789" if x != z[i]])
+    return {"zip": z[:i] + d + z[i + 1:]}
+
+
+def f_zip_missing(b, t, rng):
+    return {"zip": ""}
+
+
+def f_city_typo(b, t, rng):
+    ct = _clean(b["city"]).split()
+    i = max(range(len(ct)), key=lambda k: len(ct[k])) if ct else None
+    if i is None or len(ct[i]) < 5 or not ct[i].isalpha():
+        return None
+    w = one_edit(ct[i], rng)
+    return None if not w else {"city": " ".join(ct[:i] + [w] + ct[i + 1:]), "zip": ""}
+
+
+# (name in the report, input form, function)
+FAMILIES = [
+    ("No error (control)", "split", f_clean),
+    ("Format only: lower case, abbreviations, period", "split", f_format),
+    ("Street name: 1 typing error", "split", f_typo1),
+    ("Street name: 2 typing errors", "split", f_typo2),
+    ("Street name: cut off", "split", f_cut),
+    ("Street name: a space removed", "split", f_space),
+    ("Street type missing", "split", f_suffix_missing),
+    ("Street type: 1 typing error", "split", f_suffix_typo),
+    ("Direction missing", "split", f_direction_missing),
+    ("Unit text in the street column", "split", f_unit),
+    ("House number: 2 digits swapped", "split", f_house_swap),
+    ("ZIP: last 2 digits swapped", "split", f_zip_swap),
+    ("ZIP: 1 wrong digit", "split", f_zip_digit),
+    ("ZIP missing", "split", f_zip_missing),
+    ("City: 1 typing error, no ZIP", "split", f_city_typo),
+    ("One line: no error (control)", "one line", f_clean),
+    ("One line: street name, 1 typing error", "one line", f_typo1),
+]
+OUTCOMES = ["correct", "correct, unit lost", "wrong address", "review: option 1", "review: option 2-3",
+            "review: not offered", "not found"]
+
+
+def sample_addresses(m: StatewideMatcher, rng: random.Random, n: int) -> list[dict]:
+    """Real addresses from the reference data, from many ZIP codes."""
+    zips = sorted(z for z, names in m.by_zip.items() if len(z) == 5 and z.isdigit() and names)
+    rng.shuffle(zips)
+    out: list[dict] = []
+    for k in range(n * 4):
+        if len(out) >= n or not zips:
+            break
+        z = zips[k % len(zips)]
+        key = rng.choice(m.by_zip[z])
+        rows = sorted(r for r in m.con.execute(
+            "SELECT house, street_display, city_display, city_key FROM addresses "
+            "WHERE zip = ? AND street_key = ? AND city_display <> ''", [z, key]).fetchall()
+            if r[0].isdigit())
+        if not rows:
+            continue
+        h, disp, city, ckey = rng.choice(rows)
+        if street_key(disp) == key:
+            out.append({"house": h, "street": disp, "key": key, "city": city, "city_key": ckey, "zip": z})
+    return out
+
+
+def option_is(option: str, c: dict) -> bool:
+    head, _, tail = (option or "").partition(",")
+    parts = head.split(" ", 1)
+    return (len(parts) == 2 and parts[0] == c["true_house"] and street_key(parts[1]) == c["true_key"]
+            and tail.strip()[-5:] == c["true_zip"])
+
+
+def outcome(c: dict) -> str:
+    if c["status"] in AUTO:
+        same = (c["std_house"], street_key(c["std_street"]), c["std_zip"]) == (
+            c["true_house"], c["true_key"], c["true_zip"])
+        if not same:
+            return "wrong address"
+        return "correct, unit lost" if c.get("unit_expected") and not c["std_unit"] else "correct"
+    if c["status"] == "REVIEW":
+        if option_is(c["options"][0], c):
+            return "review: option 1"
+        if any(option_is(o, c) for o in c["options"][1:]):
+            return "review: option 2-3"
+        return "review: not offered"
+    return "not found"
+
+
+def upper95(k: int, n: int) -> float | None:
+    """Upper limit of the 95% Wilson interval for k errors in n results."""
+    if n == 0:
+        return None
+    z, p = 1.96, k / n
+    return (p + z * z / (2 * n) + z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))) / (1 + z * z / n)
+
+
+def probe_ordinary(m: StatewideMatcher, rng: random.Random, per_family: int, log=print) -> dict:
+    pool = sample_addresses(m, rng, per_family * 8)
+    log(f"  {len(pool)} real addresses sampled")
+    cases: list[dict] = []
+    skipped_real = 0
+    for f_index, (name, form, fn) in enumerate(FAMILIES):
+        n = 0
+        start = (f_index * per_family) % max(len(pool), 1)
+        for b in pool[start:] + pool[:start]:
+            if n >= per_family:
+                break
+            change = fn(b, _clean(b["street"]).replace("-", " ").split(), rng)
+            if change is None:
+                continue
+            c = {"probe": "ordinary", "kind": name, "form": form, "house": b["house"], "street": b["street"],
+                 "city": b["city"], "zip": b["zip"], "true_house": b["house"], "true_key": b["key"],
+                 "true_zip": b["zip"], "true_street": b["street"], "true_city": b["city"]}
+            c.update(change)
+            typed_key = street_key(c["street"])
+            if "street" in change and not c.get("unit_expected") and fn not in (f_format,):
+                if typed_key == b["key"]:
+                    continue  # the error disappeared in the normal format
+                if typed_key in m.by_zip.get(b["zip"], []) or typed_key in m.by_city.get(b["city_key"], []):
+                    skipped_real += 1  # the typo made a different real street: that is probe A1
+                    continue
+            if "city" in change and city_key(c["city"]) in m.by_city:
+                continue  # the typo made a different real city
+            if "house" in change or ("zip" in change and c["zip"]):
+                if first_row(m.con, "SELECT count(*) FROM addresses WHERE house = ? AND street_key = ? "
+                                    "AND zip = ?", [house_key(c["house"]), typed_key, zip_key(c["zip"])])[0]:
+                    continue  # the changed address is a different real address
+            c["full"] = f'{c["house"]} {c["street"]}, {c["city"]}, NY {c["zip"]}'
+            cases.append(c)
+            n += 1
+    run(m, [c for c in cases if c["form"] == "split"])
+    run(m, [c for c in cases if c["form"] == "one line"], one_line=True)
+    by_family = {}
+    for name, form, _ in FAMILIES:
+        sub = [c for c in cases if c["kind"] == name]
+        counts = {o: 0 for o in OUTCOMES}
+        for c in sub:
+            c["outcome"] = outcome(c)
+            c["seen"] = c["outcome"] == "wrong address"
+            counts[c["outcome"]] += 1
+        by_family[name] = {"form": form, "tried": len(sub), **counts}
+    total = {o: sum(f[o] for f in by_family.values()) for o in OUTCOMES}
+    auto = total["correct"] + total["correct, unit lost"] + total["wrong address"]
+    up = upper95(total["wrong address"], auto)
+    return {"tried": len(cases), "seen": total["wrong address"], "total": total, "auto_results": auto,
+            "wrong_fix_rate": (total["wrong address"] / auto) if auto else None,
+            "wrong_fix_rate_upper95": up, "typos_that_made_a_real_street": skipped_real,
+            "by_family": by_family, "cases": cases}
+
+
 def _count(values) -> dict:
     out: dict[str, int] = defaultdict(int)
     for v in values:
@@ -332,6 +606,7 @@ def _yes(v: bool) -> str:
 
 def write_report(path: Path, meta: dict, res: dict) -> None:
     la, nz, zl, ss = res["lookalike"], res["nearby_zip"], res["zip_letters"], res["same_street"]
+    od = res["ordinary"]
     summary = [
         ["A1/A2", "Look-alike street has the house number, the typed street is real",
          la["tried"], la["seen"], "The street was changed automatically"],
@@ -341,7 +616,18 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
          zl["tried"], zl["seen"], "The ZIP was read as a different 5-digit ZIP"],
         ["B", "Two spellings of the same street name",
          ss["tried"], ss["seen"], "The two spellings got different keys"],
+        ["C", "Ordinary errors on real addresses, right answer known",
+         od["tried"], od["seen"], "VALID or FIXED, but not the true address"],
     ]
+    od_rows = [[name, f["form"], f["tried"]] + [f[o] for o in OUTCOMES] for name, f in od["by_family"].items()]
+    od_rows.append(["ALL", "", od["tried"]] + [od["total"][o] for o in OUTCOMES])
+    od_bad = [[c["kind"], c["true_street"], c["street"] if c["form"] == "split" else "(one line)",
+               c["true_city"], c["true_zip"], c["zip"], c["status"], c["std_street"], c["std_zip"], c["outcome"]]
+              for c in od["cases"] if c["outcome"] in ("wrong address", "review: not offered")]
+    od_bad.sort(key=lambda r: (r[9], r[0]))
+    pct = lambda v: "n/a" if v is None else f"{100 * v:.2f}%"  # noqa: E731
+    od_rate, od_upper = pct(od["wrong_fix_rate"]), pct(od["wrong_fix_rate_upper95"])
+    od_wrong, od_auto, od_skipped = od["seen"], od["auto_results"], od["typos_that_made_a_real_street"]
     kinds = [[k, v["tried"], v["seen"]] for k, v in la["by_kind"].items()]
     la_rows = [[c["kind"], c["street"], c["other_street"], c["city"], c["zip"], c["score"], c["status"],
                 c["std_street"], _yes(c["seen"])]
@@ -373,6 +659,11 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
     t_zl = _table(["Typed ZIP", "True ZIP", "Read as", "Status with city", "Result ZIP",
                    "Status without city", "Seen"], zl_rows[:EXAMPLES_IN_REPORT]) + more(zl_rows)
     t_ss = _table(["Spelling 1", "Spelling 2", "Key 1", "Key 2", "Keys"], ss_rows)
+    t_od = _table(["Error", "Input", "Tried", "Correct (VALID or FIXED)", "Correct, unit lost", "Wrong address",
+                   "Review: answer is option 1", "Review: answer is option 2-3", "Review: answer not offered",
+                   "Not found"], od_rows)
+    t_od_bad = _table(["Error", "True street", "Typed street", "City", "True ZIP", "Typed ZIP", "Status",
+                       "Result street", "Result ZIP", "Outcome"], od_bad[:EXAMPLES_IN_REPORT]) + more(od_bad)
     m_made, m_db, m_src = e(meta["made"]), e(meta["db"]), e(meta["source_file"])
     m_built, m_count, m_pad, m_seed = e(meta["built_at"]), e(meta["address_count"]), e(meta["pad"]), meta["seed"]
     zl_status = e(json.dumps(zl["without_city_status"]))
@@ -423,19 +714,28 @@ Without the city, the statuses were: {zl_status}.</p>
 <h2>B. Same street, two spellings</h2>
 <p>{ss_same} of {ss_tried} pairs got the same key.</p>
 {t_ss}
+
+<h2>C. Ordinary errors on real addresses (baseline)</h2>
+<p>Each test address is a real address from the reference data with one error added, so the right
+answer is known. Wrong-fix rate: {od_wrong} of {od_auto} VALID or FIXED results were not the true
+address ({od_rate}; upper limit of the 95% interval: {od_upper}). {od_skipped} typos were not used
+because the typo made a different real street in the same area (that case is probe A1).</p>
+{t_od}
+<p>Rows with a wrong address, or a REVIEW without the right answer:</p>
+{t_od_bad}
 </main></body></html>
 """
     path.write_text(doc, encoding="utf-8")
 
 
 def write_details(path: Path, res: dict) -> None:
-    cols = ["probe", "kind", "house", "street", "city", "zip", "other_street", "score", "true_zip",
-            "true_city", "zip_read_as", "status", "std_street", "std_city", "std_zip", "confidence",
-            "reason", "seen"]
+    cols = ["probe", "kind", "form", "house", "street", "city", "zip", "other_street", "score", "true_house",
+            "true_street", "true_zip", "true_city", "zip_read_as", "status", "std_house", "std_street",
+            "std_unit", "std_city", "std_zip", "confidence", "reason", "outcome", "seen"]
     with path.open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
-        for key in ("lookalike", "nearby_zip", "zip_letters"):
+        for key in ("lookalike", "nearby_zip", "zip_letters", "ordinary"):
             w.writerows(res[key]["cases"])
 
 
@@ -461,7 +761,9 @@ def run_probes(db: Path, out_dir: Path, max_zips: int = 300, max_cases: int = 10
         log("Probe A4: letters in the ZIP code ...")
         zl = probe_zip_letters(m, random.Random(seed + 2), max_cases)
         ss = probe_same_street()
-        res = {"lookalike": la, "nearby_zip": nz, "zip_letters": zl, "same_street": ss}
+        log("Probe C: ordinary errors on real addresses ...")
+        od = probe_ordinary(m, random.Random(seed + 3), max_cases, log)
+        res = {"lookalike": la, "nearby_zip": nz, "zip_letters": zl, "same_street": ss, "ordinary": od}
         meta = {"made": dt.datetime.now().isoformat(timespec="seconds"), "db": db.name,
                 "source_file": m.meta.get("source_file", ""), "built_at": m.meta.get("built_at", ""),
                 "address_count": m.meta.get("address_count", ""),
@@ -478,8 +780,12 @@ def run_probes(db: Path, out_dir: Path, max_zips: int = 300, max_cases: int = 10
     log("")
     log(f"{'Probe':<28}{'Tried':>8}{'Finding seen':>15}")
     for label, key in (("A1/A2 look-alike streets", "lookalike"), ("A3 nearby ZIP", "nearby_zip"),
-                       ("A4 letters in the ZIP", "zip_letters"), ("B same street, 2 spellings", "same_street")):
+                       ("A4 letters in the ZIP", "zip_letters"), ("B same street, 2 spellings", "same_street"),
+                       ("C ordinary errors", "ordinary")):
         log(f"{label:<28}{res[key]['tried']:>8}{res[key]['seen']:>15}")
+    t = res["ordinary"]["total"]
+    log("")
+    log("C ordinary errors: " + ", ".join(f"{o} {t[o]}" for o in OUTCOMES))
     log("")
     log(f"Report: {out_dir / 'phase0_report.html'}")
     return summary
