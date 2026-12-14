@@ -46,7 +46,7 @@ def test_probes_find_cases_and_write_a_report_without_house_numbers(tmp_path):
     assert s["nearby_zip"]["tried"] >= 1, s
     assert s["zip_letters"]["tried"] >= 1, s
     assert s["same_street"]["tried"] == 50
-    for key in ("lookalike", "nearby_zip", "zip_letters", "same_street", "ordinary"):
+    for key in ("lookalike", "nearby_zip", "zip_letters", "same_street", "missing_house", "ordinary"):
         assert 0 <= s[key]["seen"] <= s[key]["tried"]
     # Probe C: each test address has exactly one outcome, and the controls are found.
     od = s["ordinary"]

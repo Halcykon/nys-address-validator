@@ -12,7 +12,8 @@ import pytest
 
 from validator.choices import problem_group
 from validator.classify import (FIXED, HOLD_DIRECTION, HOLD_DIRECTION_CHOICE, HOLD_LETTER, HOLD_NO_CITY,
-                                HOLD_OTHER_TOWN, HOLD_STREET_EXISTS, HOLD_WORD, REVIEW, Candidate, decide)
+                                HOLD_OTHER_TOWN, HOLD_STREET_EXISTS, HOLD_WORD, HOLD_ZIP_HAS_STREET, REVIEW,
+                                Candidate, decide)
 from validator.normalize import zip_key, zip_note
 from validator.pipeline import validate
 from validator.statewide_duckdb import StatewideMatcher, name_hold
@@ -22,7 +23,7 @@ MAP = {"house": "h", "street": "s", "city": "c", "zip": "z"}
 
 # (street, city, ZIP, house numbers)
 REFERENCE = [
-    ("CLINTON STREET", "ALBANY", "12207", range(10, 42, 2)),       # the typed street exists ...
+    ("CLINTON STREET", "ALBANY", "12207", range(3000, 3042, 2)),   # the typed street exists ...
     ("CLIFTON STREET", "ALBANY", "12207", range(100, 142, 2)),     # ... the house is on a look-alike
     ("NORTH MAIN STREET", "ALBANY", "12207", range(1, 10)),
     ("SOUTH MAIN STREET", "ALBANY", "12207", range(50, 59)),
@@ -32,7 +33,8 @@ REFERENCE = [
     ("NORTH MADISON STREET", "ALBANY", "12208", range(1, 10)),     # the only MADISON STREET here
     ("NORTH GENESEE STREET", "UTICA", "13502", range(1, 10)),      # two streets with a direction
     ("SOUTH GENESEE STREET", "UTICA", "13502", range(50, 59)),
-    ("ORCHARD HILL ROAD", "HUDSON", "12534", range(1, 6)),         # two towns, same first 3 ZIP digits
+    ("ORCHARD HILL ROAD", "HUDSON", "12534", range(300, 306)),     # two towns, same first 3 ZIP digits
+    ("WARREN STREET", "BEACON", "12508", range(1, 30)),            # not in HUDSON 12534
     ("ORCHARD HILL ROAD", "BEACON", "12508", range(20, 26)),
     ("DELAWARE AVENUE", "BUFFALO", "14202", range(1, 40)),         # an ordinary typo is still fixed
 ]
@@ -78,6 +80,10 @@ def test_name_hold():
     assert name_hold("FOREST HL", "FOREST HILL RD") == ""
     assert name_hold("LAKE VW", "LAKE VIEW AVE") == ""
     assert name_hold("MAIN ST", "MAIN ST EXT") == HOLD_WORD
+    # A street type after a name that ends with a type word: found on the real data.
+    assert name_hold("OLD TPKE", "OLD TURNPIKE RD") == ""
+    assert name_hold("MAPLE LN", "MAPLE LANE DR") == ""
+    assert name_hold("ST PAUL ATREET", "ST PAUL ST") == ""       # a typo, not one more word
     assert name_hold("MAIN ST 4B", "MAIN ST") == HOLD_WORD   # unit text in the street: ask, do not drop it
     assert name_hold("MAIN ST N", "N MAIN ST") == ""
     assert name_hold("MAINST", "MAIN ST") == ""
@@ -117,9 +123,12 @@ def test_typed_street_exists_house_on_lookalike(matcher):
     assert o.status == REVIEW
     assert o.reason.startswith(HOLD_STREET_EXISTS)
     assert o.option_1.startswith("120 CLIFTON STREET")
-    # Both directions exist: the typed one wins, the other is only an option.
+    # Both directions exist: the other street is only an option. The house numbers of the
+    # typed street that are one typing error away (5, 4) come first.
     o = one(matcher, "54", "N Main St", "Albany", "12207")
-    assert o.status == REVIEW and o.option_1.startswith("54 SOUTH MAIN STREET")
+    options = [o.option_1, o.option_2, o.option_3]
+    assert o.status == REVIEW and "54 SOUTH MAIN STREET, ALBANY NY 12207" in options
+    assert "NORTH MAIN STREET" in o.option_1
 
 
 def test_direction_conflict(matcher):
@@ -148,13 +157,16 @@ def test_nearby_zip_needs_the_city(matcher):
     assert o.option_1 == "20 ORCHARD HILL ROAD, BEACON NY 12508"
     o = one(matcher, "20", "Orchard Hill Rd", "", "12534")
     assert o.status == REVIEW and o.reason.startswith(HOLD_NO_CITY)
-    # The city agrees: only the ZIP is wrong, and the tool corrects it.
+    # The city agrees, but ZIP 12534 has this street too: the tool asks.
     o = one(matcher, "20", "Orchard Hill Rd", "Beacon", "12534")
+    assert o.status == REVIEW and o.reason.startswith(HOLD_ZIP_HAS_STREET)
+    # The city agrees, and ZIP 12534 does not have WARREN STREET: the ZIP is the error.
+    o = one(matcher, "12", "Warren St", "Beacon", "12534")
     assert o.status == FIXED and o.std_zip == "12508"
 
 
 def test_zip_letter_is_read_and_reported(matcher):
-    o = one(matcher, "12", "Clinton St", "", "122O7")
+    o = one(matcher, "3012", "Clinton St", "", "122O7")
     assert o.status == "VALID" and o.std_zip == "12207"
     assert "ZIP '122O7' read as 12207" in o.reason
 
@@ -162,7 +174,7 @@ def test_zip_letter_is_read_and_reported(matcher):
 def test_ordinary_typos_are_still_fixed(matcher):
     o = one(matcher, "12", "Delawre Ave", "Buffalo", "14202")
     assert o.status == FIXED and o.std_street == "DELAWARE AVENUE"
-    o = one(matcher, "12", "Clintn St", "Albany", "12207")
+    o = one(matcher, "3012", "Clintn St", "Albany", "12207")
     assert o.status == FIXED and o.std_street == "CLINTON STREET"
-    o = one(matcher, "12", "Clinton", "Albany", "12207")
+    o = one(matcher, "3012", "Clinton", "Albany", "12207")
     assert o.status == FIXED and o.std_street == "CLINTON STREET"

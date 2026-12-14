@@ -50,7 +50,7 @@ HOLD_WORD = "the street names differ by a whole word"
 HOLD_LETTER = "a one-letter part of the street name is different"
 HOLD_OTHER_TOWN = "the address is in another town with a similar ZIP code"
 HOLD_NO_CITY = "the ZIP code is different and there is no city to confirm it"
-HOLD_ZIP_HAS_STREET = "the ZIP code in the file has this street and house numbers near this one"
+HOLD_ZIP_HAS_STREET = "the ZIP code in the file has this street but not this house number"
 HOLDS = (HOLD_STREET_EXISTS, HOLD_DIRECTION, HOLD_DIRECTION_CHOICE, HOLD_WORD, HOLD_LETTER,
          HOLD_OTHER_TOWN, HOLD_NO_CITY, HOLD_ZIP_HAS_STREET)
 
@@ -104,9 +104,16 @@ def decide(cands: list[Candidate], source: str, fail_reason: str) -> Result:
         return Result(NOT_FOUND, 0.0, None, [], source, fail_reason)
     best = ranked[0]
     gap = best.score - (ranked[1].score if len(ranked) > 1 else 0.0)
+    # The user sees 3 options. If all 3 change the house number, show the best
+    # candidate that keeps it too (the same house number at another place).
+    options = ranked[:3]
+    if not any(c.house_exact for c in options):
+        exact = next((c for c in ranked if c.house_exact), None)
+        if exact:
+            options = options[:2] + [exact]
     if best.score >= AUTO_FIX_MIN and gap >= AUTO_FIX_GAP and best.house_exact and not best.hold:
-        return Result(FIXED, round(best.score, 3), best, ranked[:3], source, "; ".join(best.changes))
+        return Result(FIXED, round(best.score, 3), best, options, source, "; ".join(best.changes))
     why = best.hold or ("several close matches" if gap < AUTO_FIX_GAP else (
         "house number changed" if not best.house_exact else "low match score"))
-    return Result(REVIEW, round(best.score, 3), best, ranked[:3], source,
+    return Result(REVIEW, round(best.score, 3), best, options, source,
                   f"{why}: " + "; ".join(best.changes))

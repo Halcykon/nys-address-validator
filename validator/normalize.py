@@ -418,11 +418,49 @@ _US_MAP = {
 }
 
 
+_TAIL_ZIP_RE = re.compile(r"(?:^|\s)([0-9OIlS]{5})(?:-\d{4})?$")
+_TAIL_STATE_RE = re.compile(r"(?:^|\s)(NY|N\.Y\.|NEW YORK(?: STATE)?)$", re.IGNORECASE)
+
+
+def _parse_commas(raw: str) -> Address | None:
+    """Parse "street line, [unit,] city, NY 12207" by its commas. None if this form does not fit.
+
+    The commas show where the street line ends, so the parser model is not
+    necessary and cannot move a word of the city into the street
+    ("10 BELL CIRCLE, PORT JEFFERSON, NY 11777").
+    """
+    parts = [p.strip() for p in raw.split(",")]
+    parts = [p for p in parts if p]
+    if len(parts) < 2 or not re.match(r"^\d", parts[0]):
+        return None
+    tail, zip_, state = parts[-1], "", False
+    m = _TAIL_ZIP_RE.search(tail)
+    if m and sum(ch.isdigit() for ch in m.group(1)) >= 3:
+        zip_, tail = m.group(1), tail[: m.start()].strip()
+    m = _TAIL_STATE_RE.search(tail)
+    if m:
+        state, tail = True, tail[: m.start()].strip()
+    city, rest = tail, parts[1:-1]
+    if not city:
+        # The last part is only "NY 12207": the city is the part before it.
+        if not (zip_ or state) or not rest:
+            return None
+        city = rest.pop()
+    elif not (zip_ or state) and len(parts) > 2:
+        return None  # "street, something, something": not this form
+    street = " ".join([parts[0], *rest])  # parts between the street and the city are unit text
+    a = from_parts(street=street, city=city, zip=zip_, state="NY" if state else "")
+    return a if a.house and a.street else None
+
+
 def parse_full(text: str | None) -> Address:
     """Parse a one-line address ("123 Main St Apt 2, Albany NY 12207")."""
     raw = str(text or "").strip()
     if not raw or raw.upper() in {"NAN", "NONE"}:
         return Address()
+    by_commas = _parse_commas(raw)
+    if by_commas is not None:
+        return by_commas
     parts: dict[str, list[str]] = {}
     try:
         tagged, _ = usaddress.tag(raw)

@@ -18,17 +18,19 @@ Probes:
   A4     Letters in a ZIP (1220O, l2207). Finding seen = the ZIP becomes a
          different 5-digit ZIP without a warning.
   B      Street names that mean the same street but get different keys.
+  D      The true address is not in the data (a house number that is missing
+         from its street, with and without a typo in the street name). The
+         right result is REVIEW or not found. Finding seen = VALID or FIXED.
   C      Ordinary errors on real addresses, where the right answer is known
          (one-letter typos, missing suffix, wrong ZIP, city typo, ...). This
          is the baseline: how many the validator corrects, sends to REVIEW,
          or gets wrong today.
 
 Output (in the folder phase0_output):
-  phase0_report.html   Summary. It has street names, cities, and ZIP codes
-                       from the reference data, and NO house numbers.
+  phase0_report.html   Summary with examples.
   phase0_summary.json  The same numbers for a program.
-  phase0_details.csv   Each test address with its house number. This is
-                       reference data, not member data. Keep it local.
+  phase0_details.csv   Each test address with its result. The test addresses
+                       are public reference data, not member data.
 """
 from __future__ import annotations
 
@@ -65,6 +67,7 @@ AUTO = (VALID, FIXED)
 HOUSE_IN_TEXT = re.compile(r"house [^\s;]+ -> [^\s;]+")  # the report has no house numbers
 DIR_TOKENS = set(DIRECTIONS.values())
 EXAMPLES_IN_REPORT = 25
+SAME_NAME = "same name, other spelling"
 
 # Pairs of street names that mean the same street (probe B).
 SAME_STREET_PAIRS = [
@@ -124,6 +127,8 @@ SAME_STREET_PAIRS = [
 # ------------------------------------------------------------------ helpers
 def conflict_type(a: str, b: str) -> str:
     """How two street keys differ (for the report groups)."""
+    if same_spelling(a, b):
+        return SAME_NAME  # one street, two spellings in the data: a change is not a finding
     ta, tb = a.split(), b.split()
     if sorted(ta) == sorted(tb):
         return "same words, other order"
@@ -197,6 +202,7 @@ def run(matcher: StatewideMatcher, cases: list[dict], one_line: bool = False, lo
         c["std_house"] = o.std_house or ""
         c["std_unit"] = o.std_unit or ""
         c["options"] = [o.option_1 or "", o.option_2 or "", o.option_3 or ""]
+        c["option_1"], c["option_2"], c["option_3"] = c["options"]
         c["std_street"] = o.std_street or ""
         c["std_city"] = o.std_city or ""
         c["std_zip"] = o.std_zip or ""
@@ -240,11 +246,13 @@ def probe_lookalikes(m: StatewideMatcher, rng: random.Random, max_zips: int, per
                           "street": a, "city": city, "zip": z, "other_street": b, "score": sc})
     run(m, cases)
     for c in cases:
-        c["seen"] = c["status"] in AUTO and street_key(c["std_street"]) != c["street"]
+        c["changed"] = c["status"] in AUTO and street_key(c["std_street"]) != c["street"]
+        c["seen"] = c["changed"] and c["kind"] != SAME_NAME
     by_kind = {}
     for kind in sorted(n_type):
         sub = [c for c in cases if c["kind"] == kind]
-        by_kind[kind] = {"tried": len(sub), "seen": sum(c["seen"] for c in sub)}
+        by_kind[kind] = {"tried": len(sub), "changed": sum(c["changed"] for c in sub),
+                         "seen": sum(c["seen"] for c in sub)}
     return {"zips_scanned": len(zips), "pairs_found": pairs_found, "tried": len(cases),
             "seen": sum(c["seen"] for c in cases), "by_kind": by_kind, "cases": cases}
 
@@ -650,6 +658,61 @@ def probe_ordinary(m: StatewideMatcher, rng: random.Random, per_family: int, log
             "by_family": by_family, "cases": cases}
 
 
+# -------------------------------------- probe D: the address is not in the data
+D_KINDS = ["House number not in the data, no error",
+           "House number not in the data, street name: 1 typing error"]
+
+
+def probe_missing_house(m: StatewideMatcher, rng: random.Random, per_kind: int, log=print) -> dict:
+    """Test addresses that are NOT in the reference data: a house number that
+    its street does not have (the nearest free number on the same side).
+
+    The tool cannot know the right answer, so VALID or FIXED is always wrong
+    here. The right results are REVIEW, HOUSE_NOT_FOUND, and NO_SUCH_STREET.
+    """
+    pool, _ = sample_addresses(m, rng, per_kind * 3, log)
+    cases: list[dict] = []
+    n = {k: 0 for k in D_KINDS}
+    for b in pool:
+        if all(v >= per_kind for v in n.values()):
+            break
+        have = {int(r[0]) for r in m.con.execute(
+            "SELECT DISTINCT house FROM addresses WHERE street_key = ? "
+            "AND (substr(zip, 1, 3) = ? OR city_key = ?)", [b["key"], b["zip"][:3], b["city_key"]]).fetchall()
+            if r[0].isdigit()}
+        h = int(b["house"])
+        free = next((x for d in range(2, 400, 2) for x in (h + d, h - d) if x > 0 and x not in have), None)
+        if free is None:
+            continue
+        base = {"probe": "missing_house", "form": "split", "house": str(free), "street": b["street"],
+                "city": b["city"], "zip": b["zip"], "true_street": b["street"], "true_city": b["city"],
+                "true_zip": b["zip"], "nearest_real_house": b["house"]}
+        if n[D_KINDS[0]] < per_kind:
+            n[D_KINDS[0]] += 1
+            cases.append(dict(base, kind=D_KINDS[0]))
+        if n[D_KINDS[1]] < per_kind:
+            change = f_typo1(b, _clean(b["street"]).replace("-", " ").split(), rng)
+            typed_key = street_key(change["street"]) if change else b["key"]
+            if (typed_key != b["key"] and typed_key not in m.by_zip.get(b["zip"], [])
+                    and typed_key not in m.by_city.get(b["city_key"], [])):
+                n[D_KINDS[1]] += 1
+                cases.append(dict(base, kind=D_KINDS[1], street=change["street"]))
+    log(f"  {len(cases):,} test addresses made")
+    run(m, cases, log=log)
+    by_kind = {}
+    for kind in D_KINDS:
+        sub = [c for c in cases if c["kind"] == kind]
+        for c in sub:
+            c["seen"] = c["status"] in AUTO
+            c["outcome"] = "automatic (wrong)" if c["seen"] else ("review" if c["status"] == "REVIEW" else "not found")
+        by_kind[kind] = {"tried": len(sub), "automatic": sum(c["seen"] for c in sub),
+                         "review": sum(c["status"] == "REVIEW" for c in sub),
+                         "not_found": sum(c["status"] not in AUTO and c["status"] != "REVIEW" for c in sub)}
+    auto = sum(c["seen"] for c in cases)
+    return {"tried": len(cases), "seen": auto, "rate": (auto / len(cases)) if cases else None,
+            "rate_upper95": upper95(auto, len(cases)), "by_kind": by_kind, "cases": cases}
+
+
 def _count(values) -> dict:
     out: dict[str, int] = defaultdict(int)
     for v in values:
@@ -672,7 +735,7 @@ def _yes(v: bool) -> str:
 
 def write_report(path: Path, meta: dict, res: dict) -> None:
     la, nz, zl, ss = res["lookalike"], res["nearby_zip"], res["zip_letters"], res["same_street"]
-    od = res["ordinary"]
+    od, mh = res["ordinary"], res["missing_house"]
     summary = [
         ["A1/A2", "Look-alike street has the house number, the typed street is real",
          la["tried"], la["seen"], "The street was changed automatically"],
@@ -682,11 +745,18 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
          zl["tried"], zl["seen"], "The ZIP was read as a different 5-digit ZIP"],
         ["B", "Two spellings of the same street name",
          ss["tried"], ss["seen"], "The two spellings are not read as the same street"],
+        ["D", "The address is not in the data (the street does not have this house number)",
+         mh["tried"], mh["seen"], "VALID or FIXED: the tool chose a different address"],
         ["C", "Ordinary errors on real addresses, right answer known",
          od["tried"], od["seen"], "VALID or FIXED, but not the true address"],
     ]
     od_rows = [[name, f["form"], f["tried"]] + [f[o] for o in OUTCOMES] for name, f in od["by_family"].items()]
     od_rows.append(["ALL", "", od["tried"]] + [od["total"][o] for o in OUTCOMES])
+    mh_rows = [[k, v["tried"], v["automatic"], v["review"], v["not_found"]] for k, v in mh["by_kind"].items()]
+    mh_bad = sorted([[c["kind"], c["house"], c["street"], c["city"], c["zip"], c["status"], c["std_house"],
+                      c["std_street"], c["std_zip"], c["reason"]] for c in mh["cases"] if c["seen"]],
+                    key=lambda r: (r[0], r[4]))
+
     def bad_rows(outcome_name: str) -> list[list]:
         rows = [[c["kind"], c["true_street"], c["street"] if c["form"] == "split" else "(one line)",
                  c["true_city"], c["true_zip"], c["zip"], c["status"], c["std_street"], c["std_zip"],
@@ -699,7 +769,7 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
     od_rate, od_upper = pct(od["wrong_fix_rate"]), pct(od["wrong_fix_rate_upper95"])
     od_wrong, od_auto, od_skipped = od["seen"], od["auto_results"], od["typos_that_made_a_real_street"]
     od_unit_text = od["reference_records_with_unit_text_not_used"]
-    kinds = [[k, v["tried"], v["seen"]] for k, v in la["by_kind"].items()]
+    kinds = [[k, v["tried"], v["changed"], v["seen"]] for k, v in la["by_kind"].items()]
     la_rows = [[c["kind"], c["street"], c["other_street"], c["city"], c["zip"], c["score"], c["status"],
                 c["std_street"], _yes(c["seen"])]
                for c in sorted(la["cases"], key=lambda c: (not c["seen"], c["kind"], c["zip"]))]
@@ -723,7 +793,8 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
     e = html.escape
     t_summary = _table(["Probe", "What the test address is", "Tried", "Finding seen", "What 'seen' means"],
                        summary)
-    t_kinds = _table(["How the names differ", "Tried", "Street changed automatically"], kinds)
+    t_kinds = _table(["How the names differ", "Tried", "Street changed automatically",
+                      "Counted as a finding"], kinds)
     t_la = _table(["Difference", "Typed street", "Other street", "City", "ZIP", "Score", "Status",
                    "Result street", "Seen"], la_rows[:EXAMPLES_IN_REPORT]) + more(la_rows)
     t_nz = _table(["Street", "Typed city and ZIP", "House is only in", "Status", "Result city and ZIP",
@@ -735,6 +806,11 @@ def write_report(path: Path, meta: dict, res: dict) -> None:
     t_od = _table(["Error", "Input", "Tried", "Correct (VALID or FIXED)", "Correct, unit lost", "Wrong address",
                    "Review: answer is option 1", "Review: answer is option 2-3", "Review: answer not offered",
                    "Not found"], od_rows)
+    t_mh = _table(["Test address", "Tried", "VALID or FIXED (wrong)", "REVIEW", "Not found"], mh_rows)
+    t_mh_bad = _table(["Test address", "Typed house", "Typed street", "City", "ZIP", "Status",
+                       "Result house", "Result street", "Result ZIP", "Reason"], mh_bad[:200])
+    mh_auto, mh_tried = mh["seen"], mh["tried"]
+    mh_rate, mh_upper = pct(mh["rate"]), pct(mh["rate_upper95"])
     bad_header = ["Error", "True street", "Typed street", "City", "True ZIP", "Typed ZIP", "Status",
                   "Result street", "Result ZIP", "Reason"]
     t_od_wrong = _table(bad_header, od_wrong_rows[:200])  # all of them: these are the rows that matter
@@ -763,9 +839,8 @@ td{{font-family:Consolas,"Courier New",monospace}} tr:last-child td{{border-bott
 <p class="note">Made {m_made} · database {m_db} · source file {m_src} ·
 built {m_built} · {m_count} addresses · NYC PAD {m_pad} · seed {m_seed} ·
 {m_cases} test addresses for each kind of error in probe C</p>
-<div class="box"><p><b>This file has no house numbers.</b> It has street names, cities, and ZIP codes from
-the reference data. You can send it back. The file phase0_details.csv has the full test addresses.
-Keep that file on this computer.</p></div>
+<div class="box"><p>All test addresses come from the public reference data, not from a member file.
+The file phase0_details.csv has each test address with its result.</p></div>
 
 <h2>Summary</h2>
 <p>"Finding seen" is the number of test addresses where the problem happened.</p>
@@ -774,7 +849,9 @@ Keep that file on this computer.</p></div>
 <h2>A1/A2. Look-alike streets</h2>
 <p>{la_zips} ZIP codes scanned. {la_pairs} street pairs in the same ZIP reach the
 automatic-fix score ({AUTO_FIX_MIN}). For each test address, the typed street is real, and the house
-number is only on the other street.</p>
+number is only on the other street. "{SAME_NAME}" is one street that is in the data with two
+spellings (BROAD HOLLOW RD and BROADHOLLOW RD, HAWK ST S and S HAWK ST). A change between these is
+not counted as a finding.</p>
 {t_kinds}
 {t_la}
 
@@ -793,7 +870,16 @@ Without the city, the statuses were: {zl_status}.</p>
 others are found by the second spelling check.</p>
 {t_ss}
 
-<h2>C. Ordinary errors on real addresses (baseline)</h2>
+<h2>D. The address is not in the data</h2>
+<p>Each test address has a house number that its street does not have in the reference data (the
+nearest free number on the same side of the street). This is the usual case of a new building. The
+tool cannot know the right answer, so VALID or FIXED is always wrong here: {mh_auto} of {mh_tried}
+({mh_rate}; upper limit of the 95% interval: {mh_upper}).</p>
+{t_mh}
+<p>Rows with VALID or FIXED:</p>
+{t_mh_bad}
+
+<h2>C. Ordinary errors on real addresses</h2>
 <p>Each test address is a real address from the reference data with one error added, so the right
 answer is known. Wrong-fix rate: {od_wrong} of {od_auto} VALID or FIXED results were not the true
 address ({od_rate}; upper limit of the 95% interval: {od_upper}). {od_skipped} typos were not used
@@ -813,11 +899,12 @@ because the typo made a different real street in the same area (that case is pro
 def write_details(path: Path, res: dict) -> None:
     cols = ["probe", "kind", "form", "house", "street", "city", "zip", "other_street", "score", "true_house",
             "true_street", "true_zip", "true_city", "zip_read_as", "status", "std_house", "std_street",
-            "std_unit", "std_city", "std_zip", "confidence", "reason", "outcome", "seen"]
+            "std_unit", "std_city", "std_zip", "confidence", "reason", "option_1", "option_2", "option_3",
+            "nearest_real_house", "outcome", "seen"]
     with path.open("w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
         w.writeheader()
-        for key in ("lookalike", "nearby_zip", "zip_letters", "ordinary"):
+        for key in ("lookalike", "nearby_zip", "zip_letters", "missing_house", "ordinary"):
             w.writerows(res[key]["cases"])
 
 
@@ -843,9 +930,12 @@ def run_probes(db: Path, out_dir: Path, max_zips: int = 300, max_cases: int = 10
         log("Probe A4: letters in the ZIP code ...")
         zl = probe_zip_letters(m, random.Random(seed + 2), max_cases)
         ss = probe_same_street()
+        log("Probe D: the address is not in the data ...")
+        mh = probe_missing_house(m, random.Random(seed + 4), ordinary_cases or max_cases, log)
         log("Probe C: ordinary errors on real addresses ...")
         od = probe_ordinary(m, random.Random(seed + 3), ordinary_cases or max_cases, log)
-        res = {"lookalike": la, "nearby_zip": nz, "zip_letters": zl, "same_street": ss, "ordinary": od}
+        res = {"lookalike": la, "nearby_zip": nz, "zip_letters": zl, "same_street": ss,
+               "missing_house": mh, "ordinary": od}
         meta = {"made": dt.datetime.now().isoformat(timespec="seconds"), "db": db.name,
                 "source_file": m.meta.get("source_file", ""), "built_at": m.meta.get("built_at", ""),
                 "address_count": m.meta.get("address_count", ""),
@@ -864,7 +954,7 @@ def run_probes(db: Path, out_dir: Path, max_zips: int = 300, max_cases: int = 10
     log(f"{'Probe':<28}{'Tried':>8}{'Finding seen':>15}")
     for label, key in (("A1/A2 look-alike streets", "lookalike"), ("A3 nearby ZIP", "nearby_zip"),
                        ("A4 letters in the ZIP", "zip_letters"), ("B same street, 2 spellings", "same_street"),
-                       ("C ordinary errors", "ordinary")):
+                       ("D address not in the data", "missing_house"), ("C ordinary errors", "ordinary")):
         log(f"{label:<28}{res[key]['tried']:>8}{res[key]['seen']:>15}")
     t = res["ordinary"]["total"]
     log("")

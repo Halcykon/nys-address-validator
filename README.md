@@ -156,6 +156,10 @@ Use split columns if you can. They give the best results:
 | 123 | Main St | 4B | Albany | 12207 |
 
 One full-address column also works ("123 Main St Apt 4B, Albany NY 12207").
+Put a comma after the street line, and between the city and the state if you
+can ("123 Main St, Apt 4B, Albany, NY 12207"). The tool reads an address with
+commas by its commas. For an address without commas it uses a parser model,
+which can put a word of the city into the street.
 Keep ZIP codes as text, so that Excel does not remove leading zeros.
 
 ## Output columns
@@ -195,10 +199,11 @@ The values in it do not change.
    "Washington Ave Ext") → REVIEW only.
 9. The house number and street are only in a different town with a similar ZIP
    code → REVIEW only. The tool corrects a ZIP automatically only if the city agrees.
-10. The ZIP in your file has the same street, with house numbers below and above
-    your house number → REVIEW only. Your ZIP can be correct, and the house number
-    can be wrong (two digits swapped) or missing from the data. If your house
-    number is outside the numbers of that ZIP, the tool corrects the ZIP.
+10. The ZIP in your file has the same street, but not your house number, and the
+    house number is on that street in a different ZIP → REVIEW only. Your ZIP can
+    be correct, and the house number can be wrong (two digits swapped) or missing
+    from the data. The tool corrects a ZIP automatically only if the ZIP in your
+    file does not have the street.
 
 A wrong automatic fix is worse than a REVIEW row, so the rules are strict.
 On the synthetic test set: 95% of typo rows are fixed automatically, and 0 rows are fixed wrongly.
@@ -344,7 +349,13 @@ no other Madison Street). A missing street type is added automatically
   that street that are one typo away: one digit added, removed, or
   changed (Levenshtein distance 1), or two digits in the wrong order
   (`1243` and `1234`). These are always REVIEW. The tool never changes a
-  house number automatically.
+  house number automatically. The options are in the order of the most
+  usual typing errors: two digits next to each other swapped, two other
+  digits swapped, one digit wrong, one digit missing or added. House
+  numbers in your ZIP come before house numbers in a different ZIP of
+  the city. If the same house number is at a different place (a similar
+  street, a different ZIP, a different town), that address is one of the
+  3 options too.
 
 ### Step 5: Street names that sound the same
 
@@ -436,7 +447,26 @@ of error together, there are 0 wrong results in 40,489 automatic results.
 In all 5 rows, the street is one street in two ZIP codes of one city,
 and the swapped house number exists in the other ZIP. The tool read
 this as a wrong ZIP. Rule 10 in "How the tool decides" is for this case.
-Steps 2b and 2c and rule 10 are newer than these measurements.
+
+Large test with steps 2b and 2c and a first form of rule 10 (the same
+47,621 addresses):
+
+| Result | Before | After |
+|---|---|---|
+| Correct (VALID or FIXED) | 40,489 | 42,584 |
+| Wrong address | 5 | 2 |
+| REVIEW | 6,931 | 4,888 |
+| Not found | 196 | 147 |
+| Unit text in the street column: correct | 1,484 of 3,000 | 3,000 of 3,000 |
+| A space removed: correct | 2,390 of 3,000 | 2,981 of 3,000 |
+
+The first form of rule 10 corrected the ZIP if the house number was
+outside the house numbers of the ZIP in the file. The 2 wrong rows are
+this case ("561 CRESCENT AVENUE, BUFFALO 14214" typed as 651: the house
+651 is in 14216). Rule 10 is now as written above. The order of the
+REVIEW options, the reading of one-line addresses by their commas, and
+probe D (addresses that are not in the data) are newer than these
+measurements.
 
 ## NYC PAD (strongly recommended for NYC addresses)
 

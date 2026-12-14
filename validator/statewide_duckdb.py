@@ -9,7 +9,7 @@ Order of steps for each address:
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,6 +24,13 @@ from rapidfuzz.distance import JaroWinkler, Levenshtein
 from .classify import (FIXED, HOLD_DIRECTION, HOLD_DIRECTION_CHOICE, HOLD_LETTER, HOLD_NO_CITY,
                        HOLD_OTHER_TOWN, HOLD_STREET_EXISTS, HOLD_WORD, HOLD_ZIP_HAS_STREET, NOT_FOUND,
                        REASON_NO_HOUSE, REVIEW, VALID, Candidate, Result, decide)
+
+# A held candidate says "the same house number is at another place". When
+# the typed street or town is real, a wrong house number is the more usual
+# error, so these candidates come after the house-number candidates (0.90)
+# in the REVIEW options.
+HELD_SCORE = 0.85
+_HELD_LOW = (HOLD_STREET_EXISTS, HOLD_OTHER_TOWN, HOLD_NO_CITY, HOLD_ZIP_HAS_STREET)
 from .normalize import (DIRECTIONS, SUFFIXES, UNIT_WEAK, Address, _unit_id, city_key, route_parts,
                         same_spelling, street_base, street_canon, street_key, street_squash,
                         street_squash_long)
@@ -60,21 +67,17 @@ def _street_score(a: str, b: str) -> float:
 
 _DIRS = set(DIRECTIONS.values())
 _TYPES = set(SUFFIXES.values())
-# Street types that are (almost) never a word of the name itself. "HILL",
-# "PARK", "VIEW", "LAKE" are also in the USPS suffix list, but they are
-# often the last word of a name ("FOREST HILL RD").
-_PURE_TYPES = {"ST", "AVE", "RD", "DR", "LN", "CT", "PL", "BLVD", "PKWY", "TER", "CIR", "HWY",
-               "WAY", "TRL", "TPKE", "EXPY"}
 
 
 def _only_type_missing(short: list[str], long: list[str]) -> bool:
-    """long is short plus a street type at the end: 'FOREST HILL' / 'FOREST HILL RD'.
+    """long is short plus a street type at the end: 'FOREST HILL' / 'FOREST HILL RD',
+    'OLD TURNPIKE' / 'OLD TURNPIKE RD', 'MAPLE LANE' / 'MAPLE LANE DR'.
 
-    Not true for 'WASHINGTON AVE' / 'WASHINGTON AVE EXT': the short name has
-    its street type, and the extension is a different street.
+    Not true for 'WASHINGTON AVE' / 'WASHINGTON AVE EXT': the extension is a
+    different street.
     """
     return (len(long) == len(short) + 1 and long[:-1] == short and long[-1] in _TYPES
-            and long[-1] != "EXT" and short[-1] not in _PURE_TYPES)
+            and long[-1] != "EXT")
 
 
 @lru_cache(maxsize=200_000)
@@ -128,8 +131,9 @@ def name_hold(typed: str, cand: str, others=()) -> str:
     lb = [SUFFIXES.get(t, t) for t in cand.split()]
     if _only_type_missing(la, lb) or _only_type_missing(lb, la):
         return ""
-    ta, tb = set(la), set(lb)
-    if (ta < tb or tb < ta) and street_base(typed) != street_base(cand):
+    # All words of one name are in the other name, and the other name has more words.
+    ca_, cb_ = Counter(la), Counter(lb)
+    if ca_ != cb_ and (not ca_ - cb_ or not cb_ - ca_) and street_base(typed) != street_base(cand):
         return HOLD_WORD
     return ""
 
@@ -174,16 +178,29 @@ def sounds_alike(a: str, b: str) -> bool:
 
 
 def _house_variants(h: str, known: list[str]) -> list[str]:
-    """Known house numbers one typo away from h (edit or swap)."""
+    """Known house numbers one typo away from h, the most usual typing errors first.
+
+    Order: two digits next to each other swapped (1243 -> 1234), two other
+    digits swapped, one digit wrong, one digit missing or added. In each
+    group, the numbers nearest to h come first. The caller takes the first
+    few, so the order decides which numbers the user sees.
+    """
     out = []
     for k in known:
         if k == h:
             continue
-        if Levenshtein.distance(h, k) == 1:
-            out.append(k)
-        elif len(h) == len(k) and sorted(h) == sorted(k) and sum(x != y for x, y in zip(h, k)) == 2:
-            out.append(k)  # two digits swapped: 1243 -> 1234
-    return out
+        diff = [i for i, (x, y) in enumerate(zip(h, k)) if x != y] if len(h) == len(k) else []
+        if len(diff) == 2 and sorted(h) == sorted(k):
+            rank = 0 if diff[1] - diff[0] == 1 else 1
+        elif len(diff) == 1:
+            rank = 2
+        elif Levenshtein.distance(h, k) == 1:
+            rank = 3
+        else:
+            continue
+        near = abs(int(h) - int(k)) if h.isdigit() and k.isdigit() else 0
+        out.append((rank, near, k))
+    return [k for _, _, k in sorted(out)]
 
 
 class StatewideMatcher:
@@ -209,7 +226,6 @@ class StatewideMatcher:
         self.cities = sorted(self.by_city)
         self.zip_streets = dict(zs)  # ZIP -> set of street keys
         self._spell: dict[tuple, dict] = {}      # (ZIP, city) -> spelling index of its streets
-        self._zip_hold_cache: dict[tuple, str] = {}
 
     # ------------------------------------------------------ second spelling check
     def _spelling_index(self, pool_id: tuple, pool) -> dict:
@@ -243,31 +259,18 @@ class StatewideMatcher:
         found.discard(sk)
         return sorted(found)
 
-    def _zip_hold(self, h: str, sk: str, z: str) -> str:
+    def _zip_hold(self, sk: str, z: str) -> str:
         """Reason to hold a ZIP correction, or ''.
 
-        The tool finds house h on street sk in a different ZIP. If the typed
-        ZIP z also has this street, and h is inside the house numbers that z
-        has for it, the typed ZIP can be right and the house number can be
-        wrong (two digits swapped) or missing from the data: REVIEW.
-        If h is outside these numbers (z has 1-900, h is 1234), the ZIP is
-        the error and the tool can correct it.
+        The tool finds the house number on street sk in a different ZIP. If
+        the typed ZIP z also has this street, the typed ZIP can be right, and
+        the house number can be wrong or missing from the data: REVIEW.
+        Measured on the real data: "561 CRESCENT AVE, BUFFALO 14214" typed as
+        651 became "651 CRESCENT AVE, BUFFALO 14216", a different house.
+        If the typed ZIP does not have the street, the ZIP is the error and
+        the tool corrects it.
         """
-        if not z or sk not in self.zip_streets.get(z, ()):
-            return ""
-        key = (h, sk, z)
-        if key not in self._zip_hold_cache:
-            hold = HOLD_ZIP_HAS_STREET
-            if h.isdigit():
-                nums = [int(r[0]) for r in self.con.execute(
-                    "SELECT DISTINCT house FROM addresses WHERE street_key = ? AND zip = ?",
-                    [sk, z]).fetchall() if r[0].isdigit()]
-                if nums and not min(nums) <= int(h) <= max(nums):
-                    hold = ""
-            if len(self._zip_hold_cache) > 50_000:
-                self._zip_hold_cache.clear()
-            self._zip_hold_cache[key] = hold
-        return self._zip_hold_cache[key]
+        return HOLD_ZIP_HAS_STREET if z and sk in self.zip_streets.get(z, ()) else ""
 
     def _peel_unit(self, a: Address, sk: str, pool, pool_id: tuple, boro: int | None) -> Result | None:
         """'MAIN ST 4B' is not a street, 'MAIN ST' is: the last word is the unit.
@@ -328,9 +331,10 @@ class StatewideMatcher:
             if i in out:
                 continue
             a = addrs[i]
+            if self._zip_hold(a.street_key, a.zip_key):
+                continue  # fuzzy() finds these candidates again, and house-number candidates too
             msg = f"ZIP {a.zip_key} -> " if a.zip_key else "ZIP added: "
-            hold = self._zip_hold(a.house_key, a.street_key, a.zip_key)
-            cands = [Candidate(0.97, h, st, city, z, county, lat, lon, [msg + z], hold=hold)
+            cands = [Candidate(0.97, h, st, city, z, county, lat, lon, [msg + z])
                      for h, st, city, z, county, lat, lon in recs]
             out[i] = decide(cands, SOURCE, "")
         return out
@@ -359,7 +363,9 @@ class StatewideMatcher:
             elif not z:
                 ch.append(f"ZIP added: {rz}")
             if not hold and z and rz != z and rsk == sk:
-                hold = self._zip_hold(h, sk, z)
+                hold = self._zip_hold(sk, z)
+            if hold in _HELD_LOW:
+                score = min(score, HELD_SCORE)
             cands.append(Candidate(round(score, 4), rh, st, city, rz, county, lat, lon,
                                    ch, house_exact, hold=hold))
 
@@ -441,19 +447,28 @@ class StatewideMatcher:
                     hold = HOLD_STREET_EXISTS if sk in pool else name_hold(sk, via, pool)
                 add(rec, score_of[rsk], ch, hold=hold)
 
-            # Step 5: street is right, house number looks like a typo.
-            if not recs and top[0][0] >= 0.95:
+            # Step 5: street is right, house number looks like a typo. Also when
+            # the house number is at another place (a held candidate): the user
+            # sees the house-number candidates first.
+            if top[0][0] >= 0.95 and not any(cd.house_exact and not cd.hold for cd in cands):
                 best_street = top[0][1]
-                known = [r[0] for r in self.con.execute(
-                    f"SELECT DISTINCT house FROM addresses WHERE street_key = ? AND {area} ORDER BY house",
-                    [best_street, z, city_pool_key]).fetchall()]
-                for v in _house_variants(h, known)[:5]:
-                    for rec in self._rows(f"house = ? AND street_key = ? AND {area} LIMIT 1",
-                                          [v, best_street, z, city_pool_key]):
-                        ch = [f"house {h} -> {v}"]
-                        if rec[1] != sk:
-                            ch.append(f"street '{a.street}' -> '{rec[2]}'")
-                        add(rec, top[0][0] * 0.9, ch, house_exact=False)
+                # The typed ZIP first: a near house number in the same ZIP is the
+                # more usual error. Then the ZIP and the city together.
+                scopes = ([("zip = ?", [z])] if z else []) + [(area, [z, city_pool_key])]
+                for where, params in scopes:
+                    known = [r[0] for r in self.con.execute(
+                        f"SELECT DISTINCT house FROM addresses WHERE street_key = ? AND {where} ORDER BY house",
+                        [best_street, *params]).fetchall()]
+                    variants = _house_variants(h, known)[:5]
+                    for v in variants:
+                        for rec in self._rows(f"house = ? AND street_key = ? AND {where} LIMIT 1",
+                                              [v, best_street, *params]):
+                            ch = [f"house {h} -> {v}"]
+                            if rec[1] != sk:
+                                ch.append(f"street '{a.street}' -> '{rec[2]}'")
+                            add(rec, top[0][0] * 0.9, ch, house_exact=False)
+                    if variants:
+                        break
 
         # Step 6: no similar spelling, but a street in the same ZIP / city
         # sounds the same ("RANDELL" / "RANDALL", "KATHERINE" / "CATHERINE").
@@ -471,11 +486,10 @@ class StatewideMatcher:
                 cd.changes.append(f"city '{a.city}' -> '{cd.city}'")
                 cd.score = round(cd.score - 0.02, 4)
 
+        fail = REASON_NO_HOUSE if top and top[0][0] >= 0.95 else "no similar street in this ZIP/city"
         if not cands:
-            if top and top[0][0] >= 0.95:
-                return Result(NOT_FOUND, 0, None, [], SOURCE, REASON_NO_HOUSE)
-            return Result(NOT_FOUND, 0, None, [], SOURCE, "no similar street in this ZIP/city")
-        return decide(cands, SOURCE, "")
+            return Result(NOT_FOUND, 0, None, [], SOURCE, fail)
+        return decide(cands, SOURCE, fail)  # fail: all candidates are below the REVIEW score
 
     def match(self, addrs: list[Address], progress=None) -> list[Result]:
         boros = [borough_for(a) for a in addrs] if self.pad else [None] * len(addrs)

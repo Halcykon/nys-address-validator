@@ -11,10 +11,10 @@ import pandas as pd
 import pytest
 
 from validator.classify import FIXED, HOLD_ZIP_HAS_STREET, REVIEW
-from validator.normalize import (from_parts, route_parts, same_spelling, split_unit, street_canon,
-                                 street_key, unit_label)
+from validator.normalize import (from_parts, parse_full, route_parts, same_spelling, split_unit,
+                                 street_canon, street_key, unit_label)
 from validator.pipeline import validate
-from validator.statewide_duckdb import StatewideMatcher, unit_tail
+from validator.statewide_duckdb import StatewideMatcher, _house_variants, unit_tail
 
 ROOT = Path(__file__).resolve().parents[1]
 MAP = {"house": "h", "street": "s", "city": "c", "zip": "z"}
@@ -32,9 +32,10 @@ REFERENCE = [
     ("MARTIN LUTHER KING JR BOULEVARD", "ALBANY", "12207", range(1, 30)),
     ("STATE ROUTE 7", "TROY", "12180", range(1, 30)),        # two classes of route 7 in one ZIP
     ("COUNTY ROUTE 7", "TROY", "12180", range(100, 130)),
-    # One street in two ZIP codes of one city.
-    ("MADISON AVENUE", "ALBANY", "12202", [h for h in range(1, 100) if h != 50]),
-    ("MADISON AVENUE", "ALBANY", "12205", list(range(1000, 1100)) + [50]),
+    # One street in two ZIP codes of one city. 12202 has 1-99, 12205 has 100-199.
+    ("MADISON AVENUE", "ALBANY", "12202", range(1, 100)),
+    ("MADISON AVENUE", "ALBANY", "12205", range(100, 200)),
+    ("WESTERN AVENUE", "ALBANY", "12205", range(1, 60)),         # only in 12205
 ]
 
 
@@ -142,18 +143,46 @@ def test_route_number_without_a_class_is_not_guessed(matcher):
     assert o.status not in ("VALID", FIXED)
 
 
-def test_zip_correction_only_outside_the_numbers_of_the_typed_zip(matcher):
-    # MADISON AVENUE: 12202 has 1-99 without 50. 12205 has 1000-1099 and 50.
-    # House 1050 with ZIP 12202: 1050 is not inside 1-99, so the ZIP is the error.
-    o = one(matcher, "1050", "Madison Ave", "Albany", "12202")
+def test_zip_correction_only_if_the_typed_zip_does_not_have_the_street(matcher):
+    # WESTERN AVENUE is only in 12205. The file says 12202: the ZIP is the error.
+    o = one(matcher, "12", "Western Ave", "Albany", "12202")
     assert o.status == FIXED and o.std_zip == "12205"
-    # House 50 with ZIP 12202: 50 is inside 1-99. The ZIP can be right and the house
-    # number wrong (05, 60) or missing from the data. The tool asks.
-    o = one(matcher, "50", "Madison Ave", "Albany", "12202")
-    assert o.status == REVIEW and o.reason.startswith(HOLD_ZIP_HAS_STREET)
-    assert o.option_1 == "50 MADISON AVENUE, ALBANY NY 12205"
-    # The rule itself.
-    assert matcher._zip_hold("50", "MADISON AVE", "12202") == HOLD_ZIP_HAS_STREET
-    assert matcher._zip_hold("1050", "MADISON AVE", "12202") == ""
-    assert matcher._zip_hold("50", "MAIN ST", "12202") == ""          # 12202 has no MAIN ST
-    assert matcher._zip_hold("37-15", "MADISON AVE", "12202") == HOLD_ZIP_HAS_STREET
+    # MADISON AVENUE is in 12202 (1-99) and in 12205 (100-199). House 150 with ZIP 12202:
+    # the ZIP can be right and the house number wrong (15 or 50 with one more digit). The
+    # tool asks, and the house numbers in the typed ZIP come before the other ZIP.
+    o = one(matcher, "150", "Madison Ave", "Albany", "12202")
+    assert o.status == REVIEW
+    options = [o.option_1, o.option_2, o.option_3]
+    assert "150 MADISON AVENUE, ALBANY NY 12205" in options
+    assert o.option_1.endswith("12202"), options
+    # Measured on the real data: 561 typed as 651, and 651 is in the other ZIP.
+    assert matcher._zip_hold("MADISON AVE", "12202") == HOLD_ZIP_HAS_STREET
+    assert matcher._zip_hold("WESTERN AVE", "12202") == ""
+    assert matcher._zip_hold("MADISON AVE", "") == ""
+
+
+def test_house_number_candidates_most_usual_errors_first():
+    known = ["2", "9", "19", "20", "21", "28", "39", "92", "129", "290", "299"]
+    assert _house_variants("29", known)[:3] == ["92", "28", "21"]     # swap, then one digit wrong (nearest)
+    assert _house_variants("1243", ["1234", "1245", "1343", "243"]) == ["1234", "1245", "1343", "243"]
+    assert _house_variants("12", ["12", "512", "120"]) == ["120", "512"]
+
+
+def test_swapped_house_number_is_offered(matcher):
+    # MAIN STREET has 1-59. House 71 is not there: 17 (two digits swapped) is option 1.
+    o = one(matcher, "71", "Main St", "Albany", "12207")
+    assert o.status == REVIEW and o.option_1 == "17 MAIN STREET, ALBANY NY 12207"
+
+
+def test_one_line_address_with_commas():
+    for line, want in [
+        ("10 Bell Circle, Port Jefferson, NY 11777", ("10", "BELL CIR", "", "PORT JEFFERSON", "11777")),
+        ("89 Old State Road, De Kalb Junction, NY 13630", ("89", "OLD STATE RD", "", "DE KALB JUNCTION", "13630")),
+        ("268 West 42nd Street Apt 4B, New York NY 10036", ("268", "W 42 ST", "4B", "NEW YORK", "10036")),
+        ("123 Main St, Apt 4B, Albany, NY 12207", ("123", "MAIN ST", "4B", "ALBANY", "12207")),
+        ("123 Main St, New York, New York 10001", ("123", "MAIN ST", "", "NEW YORK", "10001")),
+        ("1 Corning Tower, Albany, NY 12207-1234", ("1", "CORNING TOWER", "", "ALBANY", "12207")),
+        ("123 Main St, Albany", ("123", "MAIN ST", "", "ALBANY", "")),
+    ]:
+        a = parse_full(line)
+        assert (a.house_key, a.street_key, a.unit, a.city_key, a.zip_key) == want, line
