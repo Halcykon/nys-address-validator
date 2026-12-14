@@ -463,10 +463,41 @@ Large test with steps 2b and 2c and a first form of rule 10 (the same
 The first form of rule 10 corrected the ZIP if the house number was
 outside the house numbers of the ZIP in the file. The 2 wrong rows are
 this case ("561 CRESCENT AVENUE, BUFFALO 14214" typed as 651: the house
-651 is in 14216). Rule 10 is now as written above. The order of the
-REVIEW options, the reading of one-line addresses by their commas, and
-probe D (addresses that are not in the data) are newer than these
-measurements.
+651 is in 14216). Rule 10 is now as written above.
+
+Large test with rule 10 as written above, the new order of the REVIEW
+options and one-line addresses read by their commas (48,479 addresses:
+the same 47,621, and 858 of two new kinds of error):
+
+| Result | Count |
+|---|---|
+| Correct (VALID or FIXED) | 43,427 |
+| Wrong address | 1 |
+| REVIEW, the right answer is option 1 | 4,791 |
+| REVIEW, the right answer is option 2 or 3 | 105 |
+| REVIEW, the right answer is not an option | 11 |
+| Not found | 144 |
+
+The 1 wrong row is a test address that is real: house 440 was typed as
+404, and 404 is an address in NYC PAD, so VALID is the correct result.
+Without that row there are 0 wrong results in 43,427. The upper limit of
+the 95% interval is about 0.9 in 10,000, which supports the target of 1
+in 10,000 for these kinds of error.
+
+- A swapped house number (3,000 rows): the right number is option 1 in
+  2,964 rows and option 2 or 3 in 35. Before, it was not an option in 437.
+- Cost of rule 10: 49 rows with a wrong ZIP are now REVIEW, because the
+  wrong ZIP has the same street.
+- One-line addresses without an error: 3,000 of 3,000 are VALID
+  (before: 2,989).
+
+Known limit, from probe D: if a house number is not in the data and the
+street name has a typing error, the tool can choose a similar street that
+has the number. This occurred in 7 of 3,000 such test addresses
+("13 SHERIDNA AVENUE": Sheridan Avenue does not have house 13, Sherman
+Avenue has it, and the tool chose Sherman Avenue). If only the house
+number is not in the data, 0 of 3,000 were wrong. A rule for this case is
+the next change.
 
 ## NYC PAD (strongly recommended for NYC addresses)
 

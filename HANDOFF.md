@@ -84,21 +84,50 @@ Look-alike probes (A1 to A4): before Phase 2, 321 of 344 look-alike streets
 were changed automatically, 100 of 100 were moved to another town, 100 of 100
 ZIP codes with a letter were misread. After Phase 2: 0, 0 and 0.
 
-Wrong-fix rate now: 2 of 42,586 = 0.47 in 10,000. The upper limit of the 95%
-interval is about 1.7 in 10,000. To show 1 in 10,000 you need 0 wrong in about
-38,400 automatic results.
+**Phase 3 part 2 (the code of pull request 1), 48,479 addresses.** The count is
+higher by 858 because the new probe script adds two kinds (highway names 786,
+street number as a word 72; all 858 correct).
+
+| Result | Phase 3 part 1 | Phase 3 part 2 |
+|---|---|---|
+| Correct | 42,584 | 43,427 |
+| Wrong address | 2 | 1 (see below) |
+| REVIEW: answer is option 1 | 3,461 | 4,791 |
+| REVIEW: answer is option 2-3 | 960 | 105 |
+| REVIEW: answer not offered | 467 | 11 |
+| Not found | 147 | 144 |
+
+- The 1 wrong row is not an error of the tool. True address `440 WEST 21 STREET,
+  NEW YORK 10011`, typed `404`. The tool said VALID, "house number is in a PAD
+  address range": 404 is a real address in NYC PAD. The probe looks only in the
+  NYS address points when it makes a swapped number. **Probe fix to do:** do not
+  use a wrong house number that PAD has.
+- Without that row: 0 wrong in 43,427 automatic results. The upper limit of the
+  95% interval is about 0.9 in 10,000. This is the first result that supports
+  the target of 1 in 10,000 for the 19 kinds of error in probe C.
+- House number swapped (3,000): option 1 in 2,964, option 2-3 in 35, not offered 0 (before: 437 not offered).
+- Cost of the strict ZIP rule: "ZIP swapped" 2,990 -> 2,950 correct, "ZIP wrong digit" 2,996 -> 2,967. 49 rows have the new hold.
+- One-line control: 3,000 of 3,000 VALID (before: 2,989).
+- Look-alike probes A1 to A4: 0 findings. Probe B: 50 of 50.
+- **Probe D (new): 7 wrong in 6,000.** All 7 are in "house number not in the
+  data + 1 typing error in the street name" (7 of 3,000). In each, the true
+  street is 1 edit from the typed text but does not have the house number, and
+  a different street that has the house number got a score of 0.92 or more
+  (`SHERIDNA AVENUE`: true SHERIDAN, result SHERMAN; `CROTOON COURT` -> CROTON
+  STREET; `MANNINNG BOULEVARD` -> SOUTH MANNING BOULEVARD). This is now the
+  largest known source of wrong fixes.
+- GitHub Actions on the pull request: pytest passed on Linux and Windows
+  (Python 3.10 and 3.12) with the real libraries, and the portable ZIP build passed.
 
 ## 4. State of the code
 
-**Proved on the real data:** Phase 2 safety rules (holds), unit text taken out
-of the street column, the second spelling check (`same_spelling`), ZIP reading.
+**All the code of pull request 1 is now measured on the real data** (section 3)
+and passes the GitHub tests. Nothing is waiting for a test.
 
-**Written, checked only with the stand-ins, NOT yet run on the real data**
-(commit "Phase 3, part 2"):
+Contents of the last commit of code ("Phase 3, part 2"):
 
 - Strict ZIP rule: no automatic ZIP correction if the typed ZIP has the street
-  (`_zip_hold`). Aim: remove the last 2 wrong rows. Expected cost: some "ZIP
-  wrong digit" and "ZIP swapped" rows go from correct to REVIEW. Measure it.
+  (`_zip_hold`). It removed the last 2 wrong rows.
 - Order of the REVIEW options for a house number (`_house_variants`,
   `HELD_SCORE = 0.85`, typed ZIP first, one option keeps the typed house number).
 - `_parse_commas`: a one-line address with commas is read by its commas.
@@ -106,8 +135,7 @@ of the street column, the second spelling check (`same_spelling`), ZIP reading.
 - Probe D (the house number is not in the data: VALID or FIXED is wrong);
   two spellings of one street are not a finding; option columns in the details file.
 
-First task: get the owner's large test for this commit, and read the result of
-the GitHub Actions run on the pull request.
+First task: the rule for probe D (section 5, item 0).
 
 Where things are:
 
@@ -132,12 +160,26 @@ Rules of the design that must stay:
 
 ## 5. What to do next
 
+0. **Rule for probe D ("a closer street name").** In `fuzzy()` in
+   `validator/statewide_duckdb.py`: find the street of the pool (ZIP and city)
+   whose name is nearest to the typed street, with or without the house number.
+   If that street is not the street of the best candidate (and not
+   `same_spelling` with it), and its name score is higher, give the candidate a
+   new hold, for example "a street with a closer name is in this area but does
+   not have this house number". Add the text to `HOLDS` in `classify.py`, a rule
+   in the README, and tests. Then measure with the large test: probe D must go
+   from 7 to 0, and the cost is the number of probe C rows "Street name: 1
+   typing error" (2,892 correct now) that go to REVIEW.
+   Also: make the probe fix for PAD (section 3), and find why "City: 1 typing
+   error, no ZIP" has 106 not found (87 "ZIP and city not found"; 93 in the run before).
 1. Phase 3, remaining:
    - PO Box and rural-route rows get their own status (changes `app.py` too).
    - Fractions (`123 1/2`) and joined house numbers (`123MAIN ST`).
    - A city typo in a row without a ZIP (93 of 3,000 not found: 74 "ZIP and city not found", 19 "no similar street").
-2. REVIEW rows with "low match score" (1,377 rows in the last details file: 714
-   with two typos, 218 with a typo in the street type). Part of Phase 5.
+2. REVIEW rows with "low match score" (1,350 rows in the last details file: 714
+   with two typos, 219 with a typo in the street type). Also 2,049 "several
+   close matches" (most are the swapped house numbers, which must stay REVIEW).
+   Part of Phase 5.
 3. Phase 4: load NYS Streets segments (house-number ranges, left and right,
    odd/even) and the alternate street name table `AltStreetName_Tbl` (join on
    `NYSStreetID`). Both are CC0. Use: "the street is real, is this number
