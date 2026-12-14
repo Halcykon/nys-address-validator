@@ -10,3 +10,4 @@ dist/
 data/downloads/
 data/pad/
 portable/build_info.json
+phase0_output/

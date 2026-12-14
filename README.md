@@ -277,12 +277,29 @@ validator/classify.py        Scores -> status rules
 validator/pipeline.py        Column mapping and output table
 scripts/build_reference.py   Builds the DuckDB file from the NYS file
 scripts/build_pad.py         Adds the NYC PAD file to the DuckDB file
+scripts/phase0_probes.py     Checks the audit findings against the reference data (changes nothing)
 sample/                      Synthetic sample data (not real records)
 portable/launcher.py         Portable version: setup page and launcher (standard library only)
 portable/setup.html          Portable version: the setup page
 portable/build_zip.py        Builds the portable ZIP
 tests/                       Unit tests and the accuracy test
 ```
+
+## Phase 0 probes (accuracy work)
+
+Double-click **Run Phase 0 Probes.bat** (or run `python scripts/phase0_probes.py`).
+The script changes nothing. It makes test addresses from the reference
+data, runs them through the validator, and writes `phase0_output\phase0_report.html`.
+The report has street names, cities, and ZIP codes, and no house numbers.
+The file `phase0_details.csv` has the full test addresses. Keep it local.
+
+The probes check these cases:
+
+- A look-alike street has the house number, and the typed street is real
+  ("Clinton St" and "Clifton St", "N Main St" and "S Main St").
+- The house number is only in a different town with the same first 3 ZIP digits.
+- A letter in the ZIP code ("1220O").
+- Two spellings of the same street that get different keys ("RT 9" and "STATE ROUTE 9").
 
 ## Planned next steps
 
