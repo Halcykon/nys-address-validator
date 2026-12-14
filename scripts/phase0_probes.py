@@ -153,6 +153,17 @@ def lookalikes(names: list[str]) -> list[tuple[str, str, float]]:
     return out
 
 
+def first_row(con, sql: str, params: list) -> tuple | None:
+    """The first row of a query, or None.
+
+    Uses fetchall(), not fetchone(): DuckDB keeps a result open after
+    fetchone(), and then the next register() on the connection fails
+    ("connection has an unfinished result").
+    """
+    rows = con.execute(sql, params).fetchall()
+    return rows[0] if rows else None
+
+
 def run(matcher: StatewideMatcher, cases: list[dict]) -> None:
     """Run the cases through the validator. Adds the result to each case."""
     if not cases:
@@ -185,9 +196,9 @@ def probe_lookalikes(m: StatewideMatcher, rng: random.Random, max_zips: int, per
             kind = conflict_type(a, b)
             if n_type[kind] >= per_type or street_key(a) != a:
                 continue
-            row = m.con.execute(
-                "SELECT city_display, city_key FROM addresses WHERE zip = ? AND street_key = ? LIMIT 1",
-                [z, a]).fetchone()
+            row = first_row(
+                m.con, "SELECT city_display, city_key FROM addresses WHERE zip = ? AND street_key = ? LIMIT 1",
+                [z, a])
             if not row:
                 continue
             city, ckey = row
@@ -243,9 +254,9 @@ def probe_nearby_zip(m: StatewideMatcher, rng: random.Random, max_cases: int) ->
                 if z2 == z1 or set(zip_cities[z2]) & set(zip_cities[z1]):
                     continue  # the same town: not a probe for this finding
                 ck2, cd2 = sorted(zip_cities[z2].items())[0]
-                n = m.con.execute(
-                    "SELECT count(*) FROM addresses WHERE house = ? AND street_key = ? AND city_key = ?",
-                    [h, s, ck2]).fetchone()[0]
+                n = first_row(
+                    m.con, "SELECT count(*) FROM addresses WHERE house = ? AND street_key = ? AND city_key = ?",
+                    [h, s, ck2])[0]
                 if n == 0:
                     case = {"probe": "nearby_zip", "kind": "other town, same first 3 ZIP digits",
                             "house": h, "street": s, "city": cd2, "zip": z2,
@@ -274,9 +285,9 @@ def probe_zip_letters(m: StatewideMatcher, rng: random.Random, max_cases: int) -
         pos = z.rfind(digit)
         if pos < 0:
             continue
-        row = m.con.execute(
-            "SELECT house, street_display, city_display FROM addresses "
-            "WHERE zip = ? AND city_display <> '' LIMIT 1", [z]).fetchone()
+        row = first_row(
+            m.con, "SELECT house, street_display, city_display FROM addresses "
+            "WHERE zip = ? AND city_display <> '' LIMIT 1", [z])
         if not row:
             continue
         bad = z[:pos] + letter + z[pos + 1:]
@@ -433,7 +444,16 @@ def run_probes(db: Path, out_dir: Path, max_zips: int = 300, max_cases: int = 10
     out_dir.mkdir(parents=True, exist_ok=True)
     m = StatewideMatcher(db)
     try:
-        log(f"Database: {db} ({m.meta.get('address_count', '?')} addresses)")
+        log(f"Database: {db}")
+        log(f"  NYS address points: {int(m.meta.get('address_count', 0) or 0):,} addresses")
+        pad_ranges = pad_names = 0
+        if m.pad:
+            pad_ranges = first_row(m.con, "SELECT count(*) FROM pad_ranges", [])[0]
+            pad_names = first_row(m.con, "SELECT count(*) FROM pad_alias", [])[0]
+            log(f"  NYC PAD: {pad_ranges:,} house-number ranges, {pad_names:,} street names "
+                "(separate tables, not in the number above)")
+        else:
+            log("  NYC PAD: not in this database. Run \"Add NYC PAD.bat\" to add it.")
         log("Probe A1/A2: look-alike streets ...")
         la = probe_lookalikes(m, random.Random(seed), max_zips, max_cases, log)
         log("Probe A3: nearby ZIP ...")
@@ -444,7 +464,8 @@ def run_probes(db: Path, out_dir: Path, max_zips: int = 300, max_cases: int = 10
         res = {"lookalike": la, "nearby_zip": nz, "zip_letters": zl, "same_street": ss}
         meta = {"made": dt.datetime.now().isoformat(timespec="seconds"), "db": db.name,
                 "source_file": m.meta.get("source_file", ""), "built_at": m.meta.get("built_at", ""),
-                "address_count": m.meta.get("address_count", ""), "pad": "yes" if m.pad else "no",
+                "address_count": m.meta.get("address_count", ""),
+                "pad": f"yes ({pad_ranges:,} ranges, {pad_names:,} street names)" if m.pad else "no",
                 "seed": seed, "max_zips": max_zips, "max_cases": max_cases}
     finally:
         m.con.close()
