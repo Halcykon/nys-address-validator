@@ -183,6 +183,12 @@ def test_one_line_address_with_commas():
         ("123 Main St, New York, New York 10001", ("123", "MAIN ST", "", "NEW YORK", "10001")),
         ("1 Corning Tower, Albany, NY 12207-1234", ("1", "CORNING TOWER", "", "ALBANY", "12207")),
         ("123 Main St, Albany", ("123", "MAIN ST", "", "ALBANY", "")),
+        # The state and the ZIP as separate parts, and a country at the end.
+        ("12 Elm St, Troy, NY, 12180", ("12", "ELM ST", "", "TROY", "12180")),
+        ("12 Elm St, Troy NY, 12180-1234", ("12", "ELM ST", "", "TROY", "12180")),
+        ("12 Elm St, Troy, New York, 12180", ("12", "ELM ST", "", "TROY", "12180")),
+        ("1 Broadway, New York, NY 10004, USA", ("1", "BROADWAY", "", "NEW YORK", "10004")),
+        ("1 Broadway, New York 10004", ("1", "BROADWAY", "", "NEW YORK", "10004")),
     ]:
         a = parse_full(line)
         assert (a.house_key, a.street_key, a.unit, a.city_key, a.zip_key) == want, line

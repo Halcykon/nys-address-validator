@@ -158,7 +158,9 @@ Use split columns if you can. They give the best results:
 One full-address column also works ("123 Main St Apt 4B, Albany NY 12207").
 Put a comma after the street line, and between the city and the state if you
 can ("123 Main St, Apt 4B, Albany, NY 12207"). The tool reads an address with
-commas by its commas. For an address without commas it uses a parser model,
+commas by its commas. The state and the ZIP can also be separate parts
+("12 Elm St, Troy, NY, 12180"), and "USA" at the end is ignored. For an
+address without commas it uses a parser model,
 which can put a word of the city into the street.
 Keep ZIP codes as text, so that Excel does not remove leading zeros.
 

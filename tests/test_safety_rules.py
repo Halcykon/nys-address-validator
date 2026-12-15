@@ -95,6 +95,8 @@ def test_zip_with_a_letter_is_not_another_zip():
     assert zip_key("1206S") == "12065"
     assert zip_key("1220X") == ""        # not a look-alike: blank, never "01220"
     assert zip_key("NY 12207") == "12207"
+    assert zip_key("NY12207") == "12207"     # a word joined to the ZIP
+    assert zip_key("12207USA") == "12207"
     assert zip_key("12 207") == "12207"
     assert zip_key("6390") == "06390"    # a number with a lost leading zero is still repaired
     assert zip_note("1220O") == "ZIP '1220O' read as 12200"

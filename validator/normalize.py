@@ -257,6 +257,7 @@ def house_key(num: str | None) -> str:
 # Letters that look like digits in a ZIP code ("1220O", "l2207", "1206S").
 _ZIP_LOOKALIKE = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "S": "5", "s": "5"})
 _ZIP_LOOKALIKE_RE = re.compile(r"[0-9OoIlSs]{5}")
+_ZIP_WITH_WORD_RE = re.compile(r"[A-Za-z]{2,}(\d{5}(?:\d{4})?)|(\d{5}(?:\d{4})?)[A-Za-z]{2,}")
 
 
 def _zip_text(z: str | None) -> str:
@@ -277,7 +278,10 @@ def zip_key(z: str | None) -> str:
     if re.search(r"[A-Za-z]", s):
         # A letter in the number. Read a look-alike letter as its digit. Do not
         # delete the letter: "1220O" would become "1220" and then "01220".
-        s = _zip_from_lookalike(s)
+        # "NY12207", "12207USA": letters that only stand before or after the
+        # 5 or 9 digits are not part of the number.
+        m = _ZIP_WITH_WORD_RE.fullmatch(s)
+        s = (m.group(1) or m.group(2)) if m else _zip_from_lookalike(s)
     if not s:
         return ""
     if len(s) == 9:
@@ -422,33 +426,49 @@ _TAIL_ZIP_RE = re.compile(r"(?:^|\s)([0-9OIlS]{5})(?:-\d{4})?$")
 _TAIL_STATE_RE = re.compile(r"(?:^|\s)(NY|N\.Y\.|NEW YORK(?: STATE)?)$", re.IGNORECASE)
 
 
+_COUNTRY_WORDS = {"USA", "US", "UNITED STATES", "UNITED STATES OF AMERICA"}
+
+
 def _parse_commas(raw: str) -> Address | None:
     """Parse "street line, [unit,] city, NY 12207" by its commas. None if this form does not fit.
 
     The commas show where the street line ends, so the parser model is not
     necessary and cannot move a word of the city into the street
-    ("10 BELL CIRCLE, PORT JEFFERSON, NY 11777").
+    ("10 BELL CIRCLE, PORT JEFFERSON, NY 11777"). The state and the ZIP can
+    also be separate parts ("12 ELM ST, TROY, NY, 12180"), and a country can
+    be the last part ("..., NY 10004, USA").
     """
     parts = [p.strip() for p in raw.split(",")]
     parts = [p for p in parts if p]
     if len(parts) < 2 or not re.match(r"^\d", parts[0]):
         return None
-    tail, zip_, state = parts[-1], "", False
-    m = _TAIL_ZIP_RE.search(tail)
+    if len(parts) > 2 and parts[-1].upper().replace(".", "") in _COUNTRY_WORDS:
+        parts.pop()
+    zip_, state = "", False
+    m = _TAIL_ZIP_RE.search(parts[-1])
     if m and sum(ch.isdigit() for ch in m.group(1)) >= 3:
-        zip_, tail = m.group(1), tail[: m.start()].strip()
-    m = _TAIL_STATE_RE.search(tail)
-    if m:
-        state, tail = True, tail[: m.start()].strip()
-    city, rest = tail, parts[1:-1]
-    if not city:
-        # The last part is only "NY 12207": the city is the part before it.
-        if not (zip_ or state) or not rest:
-            return None
-        city = rest.pop()
-    elif not (zip_ or state) and len(parts) > 2:
+        zip_, parts[-1] = m.group(1), parts[-1][: m.start()].strip()
+        if not parts[-1]:
+            parts.pop()  # the ZIP was a part by itself
+    if len(parts) >= 2:
+        m = _TAIL_STATE_RE.search(parts[-1])
+        if m:
+            rest = parts[-1][: m.start()].strip()
+            if rest:
+                state, parts[-1] = True, rest  # "TROY NY"
+            elif len(parts) > 2:
+                state = True
+                parts.pop()  # the state was a part by itself
+            elif m.group(1).upper().startswith("NEW YORK"):
+                pass  # "1 BROADWAY, NEW YORK 10004": NEW YORK is the city
+            else:
+                return None  # "12 ELM ST, NY 12180": no city
+    if len(parts) < 2:
+        return None
+    if not (zip_ or state) and len(parts) > 2:
         return None  # "street, something, something": not this form
-    street = " ".join([parts[0], *rest])  # parts between the street and the city are unit text
+    city = parts[-1]
+    street = " ".join(parts[:-1])  # parts between the street and the city are unit text
     a = from_parts(street=street, city=city, zip=zip_, state="NY" if state else "")
     return a if a.house and a.street else None
 

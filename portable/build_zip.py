@@ -29,7 +29,7 @@ PYTHON_VERSION = "3.12.10"  # the newest 3.12 release with Windows binaries
 TOP = "NY Address Validator"
 ZIP_NAME = "NY-Address-Validator-Windows.zip"
 # Files in git that the users do not need.
-EXCLUDE_PREFIXES = (".github/", "tests/", "pytest.ini", ".gitignore")
+EXCLUDE_PREFIXES = (".github/", "tests/", "dev/", "pytest.ini", ".gitignore")
 
 
 def fetch(url: str, dest: Path) -> Path:
