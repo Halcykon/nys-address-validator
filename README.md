@@ -137,7 +137,10 @@ Start Validator.bat also installs the packages again when one of them is missing
 3. Check the column selections. The tool guesses them from the header names.
 4. Click **Validate**.
 5. Make a choice for the REVIEW rows in one of the three tabs:
-   - **Review one by one**: your address is next to Match 1-3. Select one, then click **Save and next**.
+   - **Review one by one**: your address is next to Match 1-3. Click a choice, or press its key. Each choice saves the row and opens the next row that needs a choice.
+     - Keys: **1**, **2**, **3** = Match 1-3 · **4** = keep as entered · **5** = reject · **←** = back · **→** = skip · **Ctrl+Z** = undo the last choice (also for bulk choices).
+     - The keys do not work while the cursor is in a text box. Click an empty area of the page first.
+   - **Continue later**: the tool saves your choices on this computer (`data/review_saves`) after each choice. Drop the same files again, click **Validate**, then click **Continue where I stopped**. The saved choices are only for those exact files and columns.
    - **Bulk choices**: the REVIEW rows are in groups of the same problem. Accept Match 1 for a whole group, keep a whole group as entered, or click **Review these**.
    - **All rows (table)**: select a value in the **✏️ Your choice** column, then click **Save my choices**.
 6. Click **Download CSV**, or **Prepare Excel file** and then **Download Excel**. The Excel file has separate sheets for REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, and INCOMPLETE rows.

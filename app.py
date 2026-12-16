@@ -13,6 +13,7 @@ import pandas as pd
 import streamlit as st
 
 from validator import nyc_geosupport
+from validator import review_store
 from validator.choices import CHOICES, GROUPS, apply_choice, highlight, problem_group
 from validator.pipeline import FIELDS, guess_mapping, validate
 from validator.statewide_duckdb import StatewideMatcher
@@ -20,6 +21,7 @@ from validator.statewide_duckdb import StatewideMatcher
 ROOT = Path(__file__).parent
 DB_MAIN = ROOT / "data" / "ny_addresses.duckdb"
 DB_SAMPLE = ROOT / "data" / "sample.duckdb"
+SAVES = ROOT / "data" / "review_saves"  # saved REVIEW choices, one file per input
 STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "EMPTY"]
 
 st.set_page_config(page_title="NY Address Validator", page_icon="📍", layout="wide")
@@ -175,6 +177,12 @@ if st.button(f"Validate {total:,} rows", type="primary"):
         st.session_state.pop("review_name", None)
         st.session_state.pop("xlsx", None)
         st.session_state.pop("csv", None)
+        st.session_state.undo = []
+        fp = review_store.fingerprint({f.name: f.getvalue() for f in files if f.name in frames},
+                                      {",".join(k): v for k, v in mappings.items()})
+        st.session_state.save_path = SAVES / f"{fp}.csv"
+        st.session_state.resume = (review_store.load(st.session_state.save_path)
+                                   if st.session_state.save_path.exists() else None)
 
 if "result" not in st.session_state:
     st.stop()
@@ -219,22 +227,83 @@ LABELS = {
 }
 
 
-def changed(n: int) -> None:
+def changed(n: int, msg: str = "Saved {n:,} choices.") -> None:
     st.session_state.result = res
     st.session_state.pop("xlsx", None)
     st.session_state.pop("csv", None)
-    st.toast(f"Saved {n:,} choices.")
+    path = st.session_state.get("save_path")
+    if path is not None:
+        try:
+            review_store.save(path, res)
+        except OSError as e:  # the choices are still in the app; only the save failed
+            st.warning(f"Could not save your choices to disk: {e}")
+    st.toast(msg.format(n=n))
+
+
+def choose(idx, choice: str) -> int:
+    """Apply a choice to rows idx, with an undo step and a save to disk."""
+    idx = pd.Index(idx)
+    snap = review_store.snapshot(res, idx)
+    n = apply_choice(res, idx, choice)
+    if n:
+        undo = st.session_state.setdefault("undo", [])
+        undo.append({"snap": snap, "pos": st.session_state.get("review_pos", 0)})
+        del undo[:-review_store.UNDO_DEPTH]
+    return n
 
 
 st.subheader("3. Check the results")
+
+# Choices saved from an earlier run on the same files: offer to continue.
+saved = st.session_state.get("resume")
+if saved is not None and len(saved):
+    with st.container(border=True):
+        when = time.strftime("%Y-%m-%d %H:%M",
+                             time.localtime(st.session_state.save_path.stat().st_mtime))
+        st.markdown(f"**You made {len(saved):,} choices on these same files before** (last on {when}).")
+        st.caption("Only for these exact files and columns. A Match is used only if it is still "
+                   "the same address.")
+        r1, r2, _ = st.columns([1.3, 1, 3])
+        if r1.button("Continue where I stopped", type="primary"):
+            ok, skip = review_store.restore(res, saved)
+            st.session_state.resume = None
+            st.session_state.undo = []
+            ids = st.session_state.get("review_ids", [])
+            todo = [p for p, i in enumerate(ids) if res.at[i, "status"] == "REVIEW"]
+            st.session_state.review_pos = todo[0] if todo else 0
+            changed(ok, "Restored {n:,} choices." + (f" {skip:,} did not fit and need a new choice."
+                                                    if skip else ""))
+            st.rerun()
+        if r2.button("Start over"):
+            st.session_state.resume = None
+            st.session_state.save_path.unlink(missing_ok=True)
+            st.rerun()
+
 pending = res[res.status == "REVIEW"]
 st.write(f"**{len(pending):,} rows need your choice (REVIEW).** "
          "Pick a fix one row at a time, or apply one choice to a group of rows.")
+undo_slot = st.container()
 tab_one, tab_bulk, tab_all = st.tabs(
     ["👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"],
     **({"key": "view_tab", "on_change": "rerun"} if HAS_KEYS else {}))
 # Keys work only when the review tab is open: Streamlit also renders the hidden tabs.
 keys_on = HAS_KEYS and bool(getattr(tab_one, "open", False))
+
+# Undo, for one-by-one and bulk choices. Not on the table tab, where Ctrl+Z edits the table.
+undo_stack = st.session_state.get("undo", [])
+undo_key = "Ctrl+Z" if HAS_KEYS and not getattr(tab_all, "open", False) else None
+if undo_stack or HAS_KEYS:
+    u1, u2 = undo_slot.columns([1, 4], vertical_alignment="center")
+    last = len(undo_stack[-1]["snap"]) if undo_stack else 0
+    if key_button(u1, "↶ Undo" + (f" ({last:,} rows)" if last > 1 else ""), undo_key,
+                  disabled=not undo_stack, width="stretch"):
+        step = undo_stack.pop()
+        n = review_store.put_back(res, step["snap"])
+        st.session_state.review_pos = step["pos"]
+        changed(n, "Undid the last choice ({n:,} rows).")
+        st.rerun()
+    u2.caption("Your choices are saved on this computer after each pick. If you close the tool, "
+               "drop the same files again and click **Continue where I stopped**.")
 
 
 def go_next_open(ids: list, pos: int) -> int:
@@ -298,7 +367,7 @@ with tab_one:
                               width="stretch"):
                     pick = choice
             if pick:
-                changed(apply_choice(res, [idx], pick))
+                changed(choose([idx], pick))
                 st.session_state.review_pos = go_next_open(ids, pos)
                 st.rerun()
         b1, b2, _ = st.columns([1, 1, 4])
@@ -312,9 +381,9 @@ with tab_one:
             st.rerun()
         if keys_on:
             st.caption("⌨️ **Keys:** **1**, **2**, **3** pick a match · **4** keeps the address as "
-                       "entered · **5** rejects · **←** back · **→** skip. A pick saves the row and "
-                       "opens the next row that needs a choice. To change a pick, press **←** and "
-                       "pick again.")
+                       "entered · **5** rejects · **←** back · **→** skip · **Ctrl+Z** undo. A pick "
+                       "saves the row and opens the next row that needs a choice. To change a pick, "
+                       "press **Ctrl+Z**, or press **←** and pick again.")
         else:
             st.caption("Keyboard shortcuts need Streamlit 1.55 or newer. To get them, close the "
                        "tool, delete the `.venv` folder, and start the tool again. Portable ZIP: "
@@ -352,10 +421,10 @@ with tab_bulk:
                 st.markdown(f"Example: `{ex['input_address']}` → {highlight(ex['option_1'], ex['input_address'])}")
                 k1, k2, k3, _ = st.columns([1.3, 1.2, 1, 2])
                 if k1.button(f"Accept Match 1 for all {len(rows):,}", key=f"acc-{gi}", type="primary"):
-                    changed(apply_choice(res, rows.index, "Match 1"))
+                    changed(choose(rows.index, "Match 1"))
                     st.rerun()
                 if k2.button(f"Keep all {len(rows):,} as entered", key=f"keep-{gi}"):
-                    changed(apply_choice(res, rows.index, "Keep as entered"))
+                    changed(choose(rows.index, "Keep as entered"))
                     st.rerun()
                 if k3.button("Review these", key=f"rev-{gi}"):
                     st.session_state.review_ids = list(rows.index)
@@ -396,7 +465,7 @@ with tab_all:
     if st.button("Save my choices", type="primary"):
         new = edited["choose"].fillna("")
         diff = new[(new != "") & (new != res.loc[new.index, "choose"].fillna(""))]
-        n = sum(apply_choice(res, diff.index[diff == ch], ch) for ch in CHOICES)
+        n = sum(choose(diff.index[diff == ch], ch) for ch in CHOICES)
         changed(n)
         st.rerun()
 
