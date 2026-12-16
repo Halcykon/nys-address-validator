@@ -430,10 +430,11 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
     put([])
 
     P = lambda x: f'TEXT(IF({T}=0,0,{x}/{T}),"0.0%")'  # noqa: E731
+    auto = f"{ref['fixed']}-({by_user})"  # fixed by the tool, not by your choice
     N = lambda x: f'TEXT({x},"#,##0")'  # noqa: E731
     put([None, _c(ws, f'="Before: "&{P(ref["before"])}&" of the rows were correct. Now: "&'
                       f'{P(ref["ok"])}&" are OK to mail. The validator fixed "&{N(ref["fixed"])}&'
-                      f'" rows ("&{P(ref["fixed"])}&" of the file): "&{N(f"{ref["fixed"]}-({by_user})")}&'
+                      f'" rows ("&{P(ref["fixed"])}&" of the file): "&{N(auto)}&'
                       f'" automatically and "&{N(by_user)}&" by your choice."',
                   bold=True, size=13)], 22)
     put([None, _c(ws, f'=IF({ref["check"]}=0,"No rows need a check.",'
