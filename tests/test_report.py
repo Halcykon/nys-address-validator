@@ -89,7 +89,7 @@ def test_report_has_3_sheets_and_formulas_that_count_the_data(res):
     dash = wb["Dashboard"]
     formulas = [c.value for row in dash.iter_rows() for c in row
                 if isinstance(c.value, str) and c.value.startswith("=")]
-    assert sum("COUNTIFS('Data'!" in f for f in formulas) > 20
+    assert sum("COUNTIFS('Data'!" in f for f in formulas) > 10
     assert any("COUNTA('Data'!" in f for f in formulas)
     data = wb["Data"]
     head = [c.value for c in data[1]]
@@ -112,5 +112,13 @@ def test_status_column_letter_matches_the_formulas(res):
     head = [c.value for c in wb["Data"][1]]
     from openpyxl.utils import get_column_letter
     letter = get_column_letter(head.index("val_status_code") + 1)
-    tile = wb["Dashboard"]["B6"].value  # "Rows in your file"
+    tile = wb["Dashboard"]["B5"].value  # "Addresses checked"
     assert f"'Data'!${letter}:${letter}" in tile
+
+
+def test_python_counts_match_the_excel_wildcards():
+    from validator.report import _xl_match
+    s = pd.Series(["street 'A' -> 'B'", "street 'A' -> alias 'X' of 'B'", "ZIP 12207 -> 12208",
+                   "ZIP added: 12207; city 'X' -> 'Y'"])
+    assert list(_xl_match(s, ["*street '*", "<>*alias*"])) == [True, False, False, False]
+    assert list(_xl_match(s, ["*ZIP ????? -> *"])) == [False, False, True, False]

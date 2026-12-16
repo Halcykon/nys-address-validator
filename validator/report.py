@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 import math
+import re
 from datetime import datetime
 
 import pandas as pd
@@ -34,7 +35,6 @@ from openpyxl.worksheet.properties import PageSetupProperties
 from openpyxl.workbook.properties import CalcProperties
 
 from . import output as O
-from .choices import GROUPS
 
 EXCEL_MAX_ROWS = 1_048_576  # one header row + this - 1 data rows per sheet
 
@@ -51,81 +51,21 @@ DECISION_FILL = {"1 OK TO MAIL": "DFF3E2", "2 CHECK BEFORE MAILING": "FEF0CC",
 # Bars for the 3 decisions: status colors (good / warning / critical), with labels.
 DECISION_BAR = {"1 OK TO MAIL": "0AAC23", "2 CHECK BEFORE MAILING": "FBB315",
                 "3 DO NOT MAIL": "DC3C3D"}
-STATUS_FILL = {
-    "VALID": "DFF3E2", "FIXED": "DCEBFB", "REVIEW": "FEF0CC", "KEPT": "EFEFEF",
-    "REJECTED": "F9DCDC", "HOUSE_NOT_FOUND": "FCE5D8", "NO_SUCH_STREET": "F9DCDC",
-    "INCOMPLETE": "FCE5D8", "NOT_FOUND": "F9DCDC", "EMPTY": "EFEFEF",
-}
 
-# What each status means (the same words as the app's cards).
-STATUS_HELP = [
-    ("VALID", "The address is in the reference data as it is. No change."),
-    ("FIXED", "The address is corrected. The reason column tells what changed. "
-              "\"chosen by user\" = you picked the match."),
-    ("REVIEW", "There are possible matches, but a person must choose. "
-               "The matches are in val_match_1 to val_match_3."),
-    ("KEPT", "You kept the address as it was entered."),
-    ("REJECTED", "You rejected all the matches."),
-    ("HOUSE_NOT_FOUND", "The street exists, but this house number is not in the data. "
-                        "It can be real (for example, a new building)."),
-    ("NO_SUCH_STREET", "There is no street with this name (or a similar name) in this "
-                       "ZIP code or city. Most likely a bad address."),
-    ("INCOMPLETE", "The row has no house number, no street, or no ZIP code and no city."),
-    ("NOT_FOUND", "No match for another reason."),
-    ("EMPTY", "The row has no address."),
-]
-
-# The columns of the Data sheet, with their meaning, in order.
-COLUMN_HELP = [
-    (O.DECISION, "Can we mail this letter? 1 OK TO MAIL, 2 CHECK BEFORE MAILING, 3 DO NOT MAIL."),
-    ("(your front columns)", "The columns of your file that you selected to show first, for "
-                             "example the letter ID (the join key) and the person name. "
-                             "Names unchanged."),
-    (O.ORIGINAL, "The full address as it was in your file: street, apt, city, state, ZIP."),
-    (O.CORRECTED, "The address to mail to (USPS style). Empty if no address is sure."),
-    (O.WHAT_COL, "What the tool did, in words (for example \"Corrected by the tool\")."),
-    (O.DETAILS, "The exact change or problem (for example \"street 'STAET ST' -> 'STATE ST'\")."),
-    (O.PICK, "Excel only: a dropdown to pick the correct address for rows that need a choice."),
-    ("val_street_line", "Corrected house number and street (for example 49 STATE ST)."),
-    ("val_apt_unit", "Corrected apartment or unit (for example APT 3)."),
-    ("val_city, val_state, val_zip", "Corrected city, state (NY), and 5-digit ZIP code."),
-    (O.HOUSEHOLD[0], "The same code on all rows with the same corrected address and apartment."),
-    (O.HOUSEHOLD[1], "How many rows go to this address. 1 = only this row."),
-    (O.HOUSEHOLD[2], "YES = the same person name is at this address on another row "
-                     "(most likely a duplicate letter)."),
-    ("(your other front columns)", "Columns that you selected to keep after the validator's "
-                                   "columns, for example the source row."),
-    (O.TECH["status"], "Short code for val_what_happened. See \"Status codes\"."),
-    ("val_match_1 ... val_match_3", "The possible addresses, best first, for rows that need a "
-                                    "choice. The dropdown in val_pick_a_match shows them."),
-    (O.TECH["confidence"], "How sure the tool is about the best match, from 0 to 1 (1 = exact)."),
-    (O.TECH["review_problem"], "For rows that need a choice: the kind of problem."),
-    (O.TECH["choose"], "The choice that you made in the app (Match 1-3, Keep, Reject)."),
-    ("val_county", "County of the matched address."),
-    ("val_latitude, val_longitude", "Map location of the matched address (empty for NYC PAD)."),
-    ("val_nyc_tax_lot_bbl, val_nyc_building_bin", "NYC property and building numbers (NYC PAD)."),
-    (O.TECH["source"], "Which official list matched (NYS address points or NYC PAD)."),
-    (O.TECH["source_file"], "Name of the file that the row came from."),
-    (O.ID_REPEAT, "How many rows have this ID. 1 = unique. 0 = the ID is empty."),
-    (O.RUN_DATE, "Date of the run."),
-    ("src_...", "All other columns of your input file, unchanged, with the prefix src_."),
-]
-
-# Groups of statuses for the dashboard.
-NOT_FOUND_SET = ("HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "NOT_FOUND")
+# Statuses, in the order of the Dashboard.
 STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "KEPT", "REJECTED", "HOUSE_NOT_FOUND",
                 "NO_SUCH_STREET", "INCOMPLETE", "NOT_FOUND", "EMPTY"]
 
 # Kinds of change in the reason text of a FIXED row, as Excel COUNTIFS
 # wildcards (all must match). A row can have more than one.
 FIX_KINDS_XL = [
-    ("Street name spelling corrected", ["*street '*", "<>*alias*"]),
-    ("Street alias changed to the official name", ["*alias*"]),
-    ("ZIP code corrected", ["*ZIP ????? -> *"]),
+    ("Street name spelling", ["*street '*", "<>*alias*"]),
+    ("Street nickname changed to the official name", ["*alias*"]),
+    ("ZIP code fixed", ["*ZIP ????? -> *"]),
     ("ZIP code added", ["*ZIP added*"]),
-    ("City or town corrected", ["*city '*"]),
-    ("House number changed", ["*house * -> *"]),
-    ("Picked by you in review", ["chosen by user*"]),
+    ("City or town name", ["*city '*"]),
+    ("House number", ["*house * -> *"]),
+    ("Right address picked by a person", ["chosen by user*"]),
 ]
 
 REVIEW_COL = "review_problem"  # internal name; on the Data sheet: val_problem_type
@@ -133,13 +73,13 @@ REVIEW_COL = "review_problem"  # internal name; on the Data sheet: val_problem_t
 
 # Statuses of rows that are not correct after the run, in words.
 NOT_FIXED_WORDS = [
-    ("REVIEW", "Needs your choice"),
-    ("HOUSE_NOT_FOUND", "Street exists, house number not in the data"),
-    ("NO_SUCH_STREET", "No such street in this ZIP code or city"),
-    ("INCOMPLETE", "Address parts missing"),
-    ("NOT_FOUND", "Not found for another reason"),
-    ("REJECTED", "You rejected all the matches"),
-    ("EMPTY", "Row has no address"),
+    ("REVIEW", "A person must pick the right address"),
+    ("HOUSE_NOT_FOUND", "Street found, but not this house number"),
+    ("NO_SUCH_STREET", "Street not found in this town or ZIP code"),
+    ("INCOMPLETE", "Part of the address is missing"),
+    ("NOT_FOUND", "Address not found"),
+    ("REJECTED", "Rejected by a person"),
+    ("EMPTY", "No address"),
 ]
 
 
@@ -152,7 +92,11 @@ def summarize(res: pd.DataFrame) -> dict:
     status = res["status"].fillna("") if "status" in res else pd.Series("", index=res.index)
     counts = status.value_counts()
     others = [x for x in counts.index if x and x not in STATUS_ORDER]
+    reason = res["reason"].fillna("").astype(str) if "reason" in res else pd.Series("", index=res.index)
+    fixed = reason[status.eq("FIXED")]
+    kinds = {name: int(_xl_match(fixed, pats).sum()) for name, pats in FIX_KINDS_XL}
     return {
+        "kinds": kinds,
         "total": len(res),
         "counts": {x: int(counts.get(x, 0)) for x in STATUS_ORDER + others},
         "file_names": (sorted(res["source_file"].astype(str).unique())
@@ -160,8 +104,17 @@ def summarize(res: pd.DataFrame) -> dict:
     }
 
 
-def pct(part: int, total: int) -> float:
-    return part / total if total else 0.0
+def _xl_match(text: pd.Series, patterns: list[str]) -> pd.Series:
+    """The rows that match all Excel COUNTIFS wildcard patterns (* ? and <> for not)."""
+    ok = pd.Series(True, index=text.index)
+    for p in patterns:
+        neg = p.startswith("<>")
+        body = p[2:] if neg else p
+        rx = "^" + "".join(".*" if ch == "*" else "." if ch == "?" else re.escape(ch)
+                           for ch in body) + "$"
+        hit = text.str.contains(rx, regex=True, flags=re.I | re.S)
+        ok &= ~hit if neg else hit
+    return ok
 
 
 # ---------------------------------------------------------------- cell helpers
@@ -302,6 +255,11 @@ class Counter:
 
 
 def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
+    """The summary for people who are not technical: few numbers, plain words.
+
+    Every number is a formula on the Data sheet. Table rows that are 0 at the
+    time of the download are left out, so that the tables stay short.
+    """
     ws.sheet_view.showGridLines = False
     _fit_page(ws, True)
     for col, v in {"A": 2, "B": 40, "C": 12, "D": 10, "E": 3}.items():
@@ -319,29 +277,24 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
 
     st = lambda v: k.count(("status", v))  # noqa: E731
     dec = lambda v: k.count((O.DECISION, v))  # noqa: E731
-    by_user = k.count(("status", "FIXED"), ("reason", "chosen by user*"))
-
-    put([None, _c(ws, "Dashboard: what the validator did to your file", bold=True, size=18)], 30)
+    put([None, _c(ws, "Summary", bold=True, size=18)], 30)
     put([None, _c(ws, title_note, color=INK_2)])
-    put([None, _c(ws, "All numbers on this sheet are formulas that count the rows on the Data "
-                      "sheet. If you change the Data sheet, they change too.", color=INK_2, italic=True)])
     put([])
 
-    # KPI tiles: label / number / percent. Each tile: (first column, width in columns).
-    spots = [(2, 1), (3, 2), (6, 2), (9, 2), (12, 2), (15, 2)]
+    # Tiles: label / number / percent. Each tile: (first column, width in columns).
+    spots = [(2, 1), (3, 2), (6, 2), (9, 2), (12, 2)]
     num_row = row + 2
-    names = ["total", "before", "fixed", "ok", "check", "no"]
+    names = ["total", "ok", "check", "no", "fixed"]
     ref = {n: f"${get_column_letter(c)}${num_row}" for n, (c, _) in zip(names, spots)}
     T = ref["total"]
     tiles = [
-        ("Rows in your file", k.rows(), None, INK),
-        ("Correct before", st("VALID"), None, INK),
-        ("Fixed", st("FIXED"), None, INK),
-        ("1 OK to mail", dec(O.OK), DECISION_FILL[O.OK], BLUE),
+        ("Addresses checked", k.rows(), None, INK),
+        ("1 OK to mail", dec(O.OK), DECISION_FILL[O.OK], INK),
         ("2 Check before mailing", dec(O.CHECK), DECISION_FILL[O.CHECK], INK),
         ("3 Do not mail", dec(O.NO), DECISION_FILL[O.NO], INK),
+        ("Fixed by the validator", st("FIXED"), None, BLUE),
     ]
-    lines = [[None] * 16 for _ in range(3)]
+    lines = [[None] * 13 for _ in range(3)]
     for (label, formula, fill, color), (start, w), name in zip(tiles, spots, names):
         fill = fill or TILE
         for ln in lines:
@@ -352,7 +305,7 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
                                  align="left", color=color)
         if name != "total":
             lines[2][start - 1] = _c(ws, f"=IF({T}=0,0,{ref[name]}/{T})", color=INK_2, fill=fill,
-                                     num='0.0%" of rows"', align="left")
+                                     num='0%" of all"', align="left")
     put(lines[0], 18)
     put(lines[1], 32)
     put(lines[2], 18)
@@ -363,22 +316,17 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
                 ws.merged_cells.add(f"{a}{r}:{b}{r}")
     put([])
 
-    P = lambda x: f'TEXT(IF({T}=0,0,{x}/{T}),"0.0%")'  # noqa: E731
-    auto = f"{ref['fixed']}-({by_user})"  # fixed by the tool, not by your choice
-    N = lambda x: f'TEXT({x},"#,##0")'  # noqa: E731
-    put([None, _c(ws, f'="Before: "&{P(ref["before"])}&" of the rows were correct. Now: "&'
-                      f'{P(ref["ok"])}&" are OK to mail. The validator fixed "&{N(ref["fixed"])}&'
-                      f'" rows ("&{P(ref["fixed"])}&" of the file): "&{N(auto)}&'
-                      f'" automatically and "&{N(by_user)}&" by your choice."',
-                  bold=True, size=13)], 22)
-    put([None, _c(ws, f'=IF({ref["check"]}=0,"No rows need a check.",'
-                      f'{N(ref["check"])}&" rows need a check before mailing. Pick a match for '
-                      f'them in the validator, and the ""OK to mail"" number goes up.")', color=INK_2)])
+    before = st("VALID")
+    P = lambda x: f'TEXT(IF({T}=0,0,{x}/{T}),"0%")'  # noqa: E731
+    put([None, _c(ws, f'="Before: "&{P(before)}&" of the addresses were correct. Now: "&'
+                      f'{P(ref["ok"])}&" are OK to mail."', bold=True, size=14)], 24)
     put([])
 
-    def section(title: str, header: list[str], rows: list[tuple[str, str, str]], *,
-                chart=None, note: str = "", fills: list[str] | None = None):
+    def section(title: str, rows: list[tuple[str, str, str]], *, chart=None, note: str = "",
+                fills: list[str] | None = None, header=("", "Letters", "Share")):
         """A small table in B:D (label, count formula, share formula) and its chart."""
+        if not rows:
+            return
         put([None, _c(ws, title, bold=True, size=13)], 20)
         if note:
             put([None, _c(ws, note, color=INK_2, italic=True)])
@@ -388,9 +336,9 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
             r = row + 1
             put([None, _c(ws, label, border=True, fill=(fills or [None] * len(rows))[i]),
                  _c(ws, "=" + cnt, num="#,##0", border=True),
-                 _c(ws, f"=IF({share}=0,0,C{r}/{share})", num="0.0%", border=True)])
+                 _c(ws, f"=IF({share}=0,0,C{r}/{share})", num="0%", border=True)])
         need = 0
-        if chart is not None and rows:
+        if chart is not None:
             ch = chart(top + 1, row)
             ws.add_chart(ch, f"F{top}")
             need = math.ceil(ch.height / 0.53) + 1  # a row is about 0.53 cm high
@@ -403,88 +351,62 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
 
     def hbar(title, colors=None):
         return lambda a, b: _bar(title, rng(2, a, b), rng(3, a, b), horizontal=True,
-                                 height=max(5, 0.9 * (b - a + 1) + 2.5), colors=colors)
+                                 height=max(4.5, 0.9 * (b - a + 1) + 2.5), colors=colors)
 
-    # 1. Before / after.
-    section("Correct addresses: before and after", ["", "Rows", "Share"],
-            [("Correct in your original file", ref["before"], T),
-             ("OK to mail after the validator", ref["ok"], T),
-             ("Improvement", f"{ref['ok']}-{ref['before']}", T)],
-            chart=lambda a, b: _bar("Share of rows with a correct address", rng(2, a, a + 1),
-                                    rng(4, a, a + 1), horizontal=False, height=8,
-                                    colors=[GRAY, BLUE], percent=True))
+    # 1. Before and now.
+    section("Correct addresses: before and now",
+            [("Correct in your file", before, T), ("OK to mail now", ref["ok"], T)],
+            chart=lambda a, b: _bar("Share of correct addresses", rng(2, a, b), rng(4, a, b),
+                                    horizontal=False, height=7, colors=[GRAY, BLUE], percent=True))
 
-    # 2. Mailing decision.
-    section("Mailing decision", ["Decision", "Rows", "Share"],
+    # 2. What to do.
+    section("What to do with the letters",
             [(x, ref[n], T) for x, n in zip(O.DECISIONS, ["ok", "check", "no"])],
             fills=[DECISION_FILL[x] for x in O.DECISIONS],
-            chart=hbar("Rows by mailing decision", colors=[DECISION_BAR[x] for x in O.DECISIONS]))
+            chart=hbar("Letters by decision", colors=[DECISION_BAR[x] for x in O.DECISIONS]))
 
-    # 3. What happened to each row.
-    shown = [x for x in O.WHAT if x != "NOT_FOUND" or s["counts"].get(x)]
-    rows3 = []
-    for x in shown:
-        if x == "FIXED":
-            rows3.append((O.WHAT[x][0], f"{st('FIXED')}-({by_user})", T))
-        elif x == "FIXED_BY_USER":
-            rows3.append((O.WHAT[x][0], by_user, T))
-        else:
-            rows3.append((O.WHAT[x][0].split(" (")[0], st(x), T))
-    rows3 += [(x, st(x), T) for x, v in s["counts"].items() if v and x not in O.WHAT]
-    section("What happened to each row", ["What happened", "Rows", "Share"], rows3,
-            chart=hbar("Rows by what happened"))
-
-    # 4. What the tool fixed (wildcard tests on the reason text of FIXED rows).
+    # 3. What was fixed (only kinds that occur).
     fx = ref["fixed"]
-    section("What the validator fixed", ["Kind of change", "Rows", "Of FIXED"],
+    section("What the validator fixed",
             [(name, k.count(("status", "FIXED"), *[("reason", p) for p in pats]), fx)
-             for name, pats in FIX_KINDS_XL],
-            note="One row can have more than one change.", chart=hbar("Changes in FIXED rows"))
+             for name, pats in FIX_KINDS_XL if s["kinds"].get(name)],
+            note="One address can have more than one fix.", header=("", "Letters", "Of fixed"),
+            chart=hbar("Fixes"))
 
-    # 5. What still needs a choice (the val_problem_type column).
-    rv = f"({st('REVIEW')})"
-    picked = k.count(("status", "REVIEW"), (O.PICK, "<>"))
-    section("Needs your choice, by kind of problem", ["Kind of problem", "Rows", "Of these"],
-            [(name, k.count(("status", "REVIEW"), (REVIEW_COL, name)), rv) for name, _ in GROUPS]
-            + [("Picked in Excel (val_pick_a_match)", picked, rv)],
-            chart=hbar("Rows that need a choice, by kind of problem"))
+    # 4. Why some could not be fixed (only reasons that occur).
+    section("Why some addresses were not fixed",
+            [(w, st(x), T) for x, w in NOT_FIXED_WORDS if s["counts"].get(x)],
+            chart=hbar("Not fixed, by reason"))
 
-    # 6. Could not fix.
-    section("What the validator could not fix", ["Reason", "Rows", "Of all rows"],
-            [(w, st(x), T) for x, w in NOT_FIXED_WORDS
-             if x != "NOT_FOUND" or s["counts"].get(x)],
-            note="These rows have no correct address yet.",
-            chart=hbar("Rows not fixed, by reason"))
-
-    # 7. Same address and IDs.
-    same = [("Rows that share an address with other rows", k.count((O.HOUSEHOLD[1], ">1")), T),
-            ("Likely duplicate letters (same name, same address)",
-             k.count((O.HOUSEHOLD[2], "YES")), T)]
+    # 5. Duplicates.
+    dup = [("Letters to an address that gets more than one letter",
+            k.count((O.HOUSEHOLD[1], ">1")), T),
+           ("Possible duplicate letters (same name, same address)",
+            k.count((O.HOUSEHOLD[2], "YES")), T)]
     if k.has(O.ID_REPEAT):
-        same += [("Rows with an ID that is used more than once", k.count((O.ID_REPEAT, ">1")), T),
-                 ("Rows with an empty ID", k.count((O.ID_REPEAT, "0")), T)]
-    section("Same address and IDs", ["Check", "Rows", "Of all rows"], same,
-            note="Only flags: no row is removed. Rows with a repeated or empty ID can break a "
-                 "join on the ID.")
+        dup += [("Letter IDs used more than once", k.count((O.ID_REPEAT, ">1")), T),
+                ("Letters with no ID", k.count((O.ID_REPEAT, "0")), T)]
+    section("Possible duplicates", dup, note="Nothing is removed. Check these before mailing.")
 
-    # 8. By input file.
+    # 6. By input file (only for more than one file).
     if len(s["file_names"]) > 1 and k.has("source_file"):
-        put([None, _c(ws, "By input file", bold=True, size=13)], 20)
+        put([None, _c(ws, "By file", bold=True, size=13)], 20)
         put([None] + [_c(ws, h, bold=True, color=INK_2, border=True) for h in
-                      ["File", "Rows", "Correct before", "", "OK to mail", "Check", "Do not mail",
-                       "OK to mail %"]])
+                      ["File", "Letters", "OK to mail", "", "Check", "Do not mail", "OK to mail %"]])
         for f in s["file_names"]:
             r = row + 1
             ff = f.replace('"', '""')
             fc = lambda *c: k.count(("source_file", ff), *c)  # noqa: E731
             put([None, _c(ws, f, border=True),
                  _c(ws, "=" + fc(), num="#,##0", border=True),
-                 _c(ws, "=" + fc(("status", "VALID")), num="#,##0", border=True),
-                 _c(ws, None, border=True),
                  _c(ws, "=" + fc((O.DECISION, O.OK)), num="#,##0", border=True),
+                 _c(ws, None, border=True),
                  _c(ws, "=" + fc((O.DECISION, O.CHECK)), num="#,##0", border=True),
                  _c(ws, "=" + fc((O.DECISION, O.NO)), num="#,##0", border=True),
-                 _c(ws, f"=IF(C{r}=0,0,F{r}/C{r})", num="0.0%", border=True)])
+                 _c(ws, f"=IF(C{r}=0,0,D{r}/C{r})", num="0%", border=True)])
+    put([])
+    put([None, _c(ws, "The numbers count the rows on the Data sheet. If you change the Data "
+                      "sheet, they change too.", color=INK_2, italic=True)])
 
 
 def _data_sheets(wb, data: pd.DataFrame, groups: dict[str, str]) -> list:
