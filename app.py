@@ -14,6 +14,7 @@ import streamlit as st
 from validator import nyc_geosupport
 from validator.choices import CHOICES, GROUPS, apply_choice, highlight, problem_group
 from validator.pipeline import FIELDS, guess_mapping, validate
+from validator.report import arrange, build_report, with_review_problem
 from validator.statewide_duckdb import StatewideMatcher
 
 ROOT = Path(__file__).parent
@@ -160,6 +161,11 @@ if st.button(f"Validate {total:,} rows", type="primary"):
         st.session_state.pop("review_name", None)
         st.session_state.pop("xlsx", None)
         st.session_state.pop("csv", None)
+        # For the download: the input columns, and which of them hold the address.
+        mapped = {c for m in mappings.values() for c in m.values() if c}
+        st.session_state.in_cols = list(dict.fromkeys(
+            c for df in frames.values() for c in df.columns if c in res.columns))
+        st.session_state.addr_cols = [c for c in st.session_state.in_cols if c in mapped]
 
 if "result" not in st.session_state:
     st.stop()
@@ -350,24 +356,37 @@ with tab_all:
 
 # Download.
 st.subheader("4. Download")
+addr_cols = [c for c in st.session_state.get("addr_cols", []) if c in res.columns]
+in_cols = [c for c in st.session_state.get("in_cols", []) if c in res.columns]
+first = st.multiselect(
+    "Your columns to show first (for example an ID, a name, a mail class)",
+    in_cols, default=[c for c in st.session_state.get(
+        "first_cols", [c for c in in_cols if c not in addr_cols]) if c in in_cols],
+    help="The file starts with these columns, in the order that you select them. Then: "
+         "Original address, Corrected address, Result, Why, Suggestions. Then your other "
+         "columns, and the technical columns at the end.")
+if first != st.session_state.get("first_cols"):
+    st.session_state.first_cols = first
+    st.session_state.pop("xlsx", None)
+    st.session_state.pop("csv", None)
 c1, c2 = st.columns(2)
 if "csv" not in st.session_state:  # big files: make the CSV once, not on each click
-    st.session_state.csv = res.to_csv(index=False).encode("utf-8-sig")
+    st.session_state.csv = arrange(with_review_problem(res), first, addr_cols).to_csv(
+        index=False).encode("utf-8-sig")
 c1.download_button("Download CSV", st.session_state.csv,
                    "validated_addresses.csv", "text/csv")
 # Excel takes long for big files, so make it only when asked.
 if "xlsx" not in st.session_state:
-    if c2.button("Prepare Excel file"):
-        with st.spinner("Making the Excel file ..."):
-            xbuf = io.BytesIO()
-            with pd.ExcelWriter(xbuf, engine="openpyxl") as xw:
-                res.to_excel(xw, index=False, sheet_name="All")
-                for s_ in ["REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE"]:
-                    part = res[res.status == s_]
-                    if len(part):
-                        part.to_excel(xw, index=False, sheet_name=s_)
-            st.session_state.xlsx = xbuf.getvalue()
+    if c2.button("Prepare Excel report (README, Dashboard, Data)"):
+        with st.spinner(f"Making the Excel report for {len(res):,} rows ..."):
+            ref = f"{matcher.meta.get('source_file', '?')} ({matcher.meta.get('built_at', '?')})"
+            if matcher.pad:
+                ref += f" + NYC PAD {matcher.meta.get('pad_file', '')}"
+            st.session_state.xlsx = build_report(
+                res, run_seconds=st.session_state.get("secs"), reference=ref,
+                first=first, address_cols=addr_cols)
         st.rerun()
 else:
-    c2.download_button("Download Excel", st.session_state.xlsx, "validated_addresses.xlsx",
+    c2.download_button("Download Excel report", st.session_state.xlsx, "validated_addresses.xlsx",
                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    c2.caption("Sheet 1 tells how to read the file. Sheet 2 is the dashboard. Sheet 3 has the data.")
