@@ -50,7 +50,7 @@ DETAILS = "val_details"
 PICK = "val_pick_a_match"
 MATCHES = ["val_match_1", "val_match_2", "val_match_3"]
 PARTS = ["val_street_line", "val_apt_unit", "val_city", "val_state", "val_zip"]
-HOUSEHOLD = ["val_same_address_group", "val_letters_to_same_address", "val_same_person_twice"]
+HOUSEHOLD = ["val_same_address_group", "val_rows_at_same_address", "val_same_person_twice"]
 ID_REPEAT = "val_id_repeat_count"
 TECH = {  # internal name -> output name, in output order
     "status": "val_status_code",
@@ -84,7 +84,7 @@ GROUP_HELP = {
     FRONT: "The mailing decision, your ID columns, and the original and corrected address.",
     PICKG: "For rows that need a choice: a dropdown (Excel) with the 3 possible addresses.",
     PARTSG: "The corrected address in separate parts (USPS style). Only for OK TO MAIL rows.",
-    HOUSEG: "Rows that go to the same address, and likely duplicate letters.",
+    HOUSEG: "Rows that go to the same address, and possible duplicates.",
     YOURS: "Your columns that you selected to keep after the validator's columns.",
     TECHG: "Codes and details for filters, checks, and maps, and the 3 possible addresses "
            "(val_match_1 to val_match_3) that the dropdown shows.",
@@ -98,7 +98,7 @@ GROUP_SHORT = {
     FRONT: "The decision, the address, and what changed.",
     PICKG: "Pick the right address from the list.",
     PARTSG: "The corrected address in parts.",
-    HOUSEG: "Letters that go to the same address.",
+    HOUSEG: "Rows that go to the same address.",
     YOURS: "Your columns.",
     TECHG: "Details. Click - above the column to hide.",
     SRC: "The other columns from your file.",

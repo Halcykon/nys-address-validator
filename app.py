@@ -387,11 +387,11 @@ with st.expander("Columns of the output file", expanded=not saved):
     o1, o2 = st.columns(2)
     none = "(none)"
     id_guess = saved.get("id") or out_cols.guess_column(in_cols, out_cols.ID_HINT)
-    id_col = o1.selectbox("ID column (the join key, for example letter ID)", [none] + in_cols,
+    id_col = o1.selectbox("ID column from your file (the join key), if it has one", [none] + in_cols,
                           index=([none] + in_cols).index(id_guess) if id_guess in in_cols else 0,
                           help="The file checks it for empty and repeated IDs.")
     name_guess = saved.get("name") or out_cols.guess_column(in_cols, out_cols.NAME_HINT)
-    name_col = o2.selectbox("Person name column (to find duplicate letters)", [none] + in_cols,
+    name_col = o2.selectbox("Person name column, if your file has one (to find duplicates)", [none] + in_cols,
                             index=([none] + in_cols).index(name_guess) if name_guess in in_cols else 0)
     id_col = None if id_col == none else id_col
     name_col = None if name_col == none else name_col

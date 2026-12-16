@@ -254,7 +254,7 @@ class Counter:
         return "+".join(f"(COUNTA({self.col(sh, 'status')})-1)" for sh in self.sheets)
 
 
-def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
+def _dashboard(ws, s: dict, title_note: str, k: Counter, id_col: str | None = None) -> None:
     """The summary for people who are not technical: few numbers, plain words.
 
     Every number is a formula on the Data sheet. Table rows that are 0 at the
@@ -323,7 +323,7 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
     put([])
 
     def section(title: str, rows: list[tuple[str, str, str]], *, chart=None, note: str = "",
-                fills: list[str] | None = None, header=("", "Letters", "Share")):
+                fills: list[str] | None = None, header=("", "Rows", "Share")):
         """A small table in B:D (label, count formula, share formula) and its chart."""
         if not rows:
             return
@@ -360,17 +360,17 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
                                     horizontal=False, height=7, colors=[GRAY, BLUE], percent=True))
 
     # 2. What to do.
-    section("What to do with the letters",
+    section("What to do with each address",
             [(x, ref[n], T) for x, n in zip(O.DECISIONS, ["ok", "check", "no"])],
             fills=[DECISION_FILL[x] for x in O.DECISIONS],
-            chart=hbar("Letters by decision", colors=[DECISION_BAR[x] for x in O.DECISIONS]))
+            chart=hbar("Rows by decision", colors=[DECISION_BAR[x] for x in O.DECISIONS]))
 
     # 3. What was fixed (only kinds that occur).
     fx = ref["fixed"]
     section("What the validator fixed",
             [(name, k.count(("status", "FIXED"), *[("reason", p) for p in pats]), fx)
              for name, pats in FIX_KINDS_XL if s["kinds"].get(name)],
-            note="One address can have more than one fix.", header=("", "Letters", "Of fixed"),
+            note="One address can have more than one fix.", header=("", "Rows", "Of fixed"),
             chart=hbar("Fixes"))
 
     # 4. Why some could not be fixed (only reasons that occur).
@@ -379,20 +379,20 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter) -> None:
             chart=hbar("Not fixed, by reason"))
 
     # 5. Duplicates.
-    dup = [("Letters to an address that gets more than one letter",
+    dup = [("Rows whose address is also on another row",
             k.count((O.HOUSEHOLD[1], ">1")), T),
-           ("Possible duplicate letters (same name, same address)",
+           ("Possible duplicates (same name, same address)",
             k.count((O.HOUSEHOLD[2], "YES")), T)]
-    if k.has(O.ID_REPEAT):
-        dup += [("Letter IDs used more than once", k.count((O.ID_REPEAT, ">1")), T),
-                ("Letters with no ID", k.count((O.ID_REPEAT, "0")), T)]
+    if id_col and k.has(O.ID_REPEAT):
+        dup += [(f"Rows whose {id_col} is used more than once", k.count((O.ID_REPEAT, ">1")), T),
+                (f"Rows with an empty {id_col}", k.count((O.ID_REPEAT, "0")), T)]
     section("Possible duplicates", dup, note="Nothing is removed. Check these before mailing.")
 
     # 6. By input file (only for more than one file).
     if len(s["file_names"]) > 1 and k.has("source_file"):
         put([None, _c(ws, "By file", bold=True, size=13)], 20)
         put([None] + [_c(ws, h, bold=True, color=INK_2, border=True) for h in
-                      ["File", "Letters", "OK to mail", "", "Check", "Do not mail", "OK to mail %"]])
+                      ["File", "Rows", "OK to mail", "", "Check", "Do not mail", "OK to mail %"]])
         for f in s["file_names"]:
             r = row + 1
             ff = f.replace('"', '""')
@@ -519,7 +519,7 @@ def build_report(res: pd.DataFrame, *, run_seconds: float | None = None,
     data_titles = [("Data" if k == 0 else f"Data {k + 1}")
                    for k in range(max(1, math.ceil(len(data) / (EXCEL_MAX_ROWS - 1))))]
     _readme(ws1, s, csv_name, data_titles, made, legend)
-    _dashboard(ws2, s, " · ".join(note), Counter(cols, data_titles))
+    _dashboard(ws2, s, " · ".join(note), Counter(cols, data_titles), id_col)
     _data_sheets(wb, data, groups)
     buf = io.BytesIO()
     wb.save(buf)
