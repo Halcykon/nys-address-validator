@@ -93,6 +93,18 @@ GROUP_HELP = {
 
 
 # ---------------------------------------------------------------- USPS style
+# One-line meanings for the README (for people who are not technical).
+GROUP_SHORT = {
+    FRONT: "The decision, the address, and what changed.",
+    PICKG: "Pick the right address from the list.",
+    PARTSG: "The corrected address in parts.",
+    HOUSEG: "Letters that go to the same address.",
+    YOURS: "Your columns.",
+    TECHG: "Details. Click - above the column to hide.",
+    SRC: "The other columns from your file.",
+}
+
+
 def usps_street(street: str) -> str:
     """'WEST 42ND STREET' -> 'W 42ND ST', 'PARK AVENUE SOUTH' -> 'PARK AVE S'.
 

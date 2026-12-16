@@ -200,103 +200,37 @@ def _fit_page(ws, landscape: bool) -> None:
 
 def _readme(ws, s: dict, csv_name: str, data_sheets: list[str], made: str,
             groups: list[tuple[str, list[str]]]) -> None:
+    """A short README for people who are not technical (the owner's rule)."""
     ws.sheet_view.showGridLines = False
     _fit_page(ws, False)
     ws.column_dimensions["A"].width = 2
-    ws.column_dimensions["B"].width = 34
-    ws.column_dimensions["C"].width = 100
+    ws.column_dimensions["B"].width = 28
+    ws.column_dimensions["C"].width = 70
     blank = lambda: ws.append([])  # noqa: E731
     head = lambda text: ws.append([None, _c(ws, text, bold=True, size=13)])  # noqa: E731
-    line = lambda k, v, **kw: ws.append([None, _c(ws, k, bold=True, **kw), _c(ws, v, wrap=True)])  # noqa: E731
-    ws.append([None, _c(ws, "NY Address Validator: results", bold=True, size=18)])
-    ws.append([None, _c(ws, f"Made on {made}. {s['total']:,} rows.", color=INK_2)])
+    ws.append([None, _c(ws, "Address check results", bold=True, size=18)])
+    ws.append([None, _c(ws, f"{s['total']:,} rows · {made}", color=INK_2)])
     blank()
-    head("This file has 3 parts")
-    ws.append([None, _c(ws, "1. README", bold=True), _c(ws, "This sheet. It tells how to read the data.")])
-    ws.append([None, _link(ws, "#'Dashboard'!A1", "2. Dashboard"),
-               _c(ws, "The summary: how many addresses were correct, how many the tool fixed, "
-                      "what is still open, and which letters go to the same address.", wrap=True)])
-    ws.append([None, _link(ws, f"#'{data_sheets[0]}'!A1", "3. Data"),
-               _c(ws, "All the rows, one row for each row of your file, in the same order. "
-                      "Use the filter arrows in the first row to show one group of rows."
-                      + (f" The rows continue on the sheets {', '.join(data_sheets[1:])}, "
-                         "because one Excel sheet holds at most 1,048,575 rows."
-                         if len(data_sheets) > 1 else ""), wrap=True)])
+    ws.append([None, _link(ws, "#'Dashboard'!A1", "Dashboard"), _c(ws, "The summary.")])
+    ws.append([None, _link(ws, f"#'{data_sheets[0]}'!A1", "Data"), _c(ws, "All rows.")])
     blank()
-
-    head("Get the data (sheet 3) as a CSV file")
-    ws.row_dimensions[ws._max_row + 1].height = 24
+    head("What to do with each row")
+    for k, v in [(O.OK, "Mail it to the corrected address."),
+                 (O.CHECK, "Check it first. Pick the right address in the orange column."),
+                 (O.NO, "Do not mail it. The address is wrong or missing.")]:
+        ws.append([None, _c(ws, k, bold=True, fill=DECISION_FILL[k]), _c(ws, v)])
+    blank()
+    head("Column colors")
+    for name, _ in groups:
+        ws.append([None, _c(ws, name, bold=True, color=INK if name == O.SRC else "FFFFFF",
+                            fill=O.GROUP_COLOR[name]), _c(ws, O.GROUP_SHORT[name])])
+    blank()
+    head("Get the data as CSV")
+    ws.row_dimensions[ws._max_row + 1].height = 22
     ws.append([None, _link(ws, csv_name, "Open the CSV file", button=True),
-               _c(ws, f"Opens \"{csv_name}\". Click \"Download CSV\" in the validator to get it, "
-                      "and keep it in the same folder as this Excel file. It has the same rows "
-                      "and columns as sheet 3 (with no dropdown).", wrap=True)])
-    line("Or, in Excel:", "Click the Data sheet. Click File > Save As (or Save a Copy). Select "
-                          "\"CSV UTF-8 (Comma delimited) (*.csv)\". Click Save. Excel saves only "
-                          "the sheet that is open.")
-    line("Open a CSV in Excel", "Use Data > From Text/CSV, not a double-click, so that IDs and "
-                                "ZIP codes keep their leading zeros (00123).")
-    ws.append([None, _c(ws, "Why no macro button?", bold=True, color=INK_2),
-               _c(ws, "A button that makes a CSV needs a macro (.xlsm file). Excel blocks macros "
-                      "in files from a browser or a network share, and many offices turn macros "
-                      "off. This file has no macros, so it always opens without a warning.",
-                  wrap=True, color=INK_2)])
-    blank()
-
-    head("The mailing decision (first column of the Data sheet)")
-    for k, v in [
-        (O.OK, "The address is correct as entered, the tool corrected it, you picked a match "
-               "in the app, or you kept it as entered. Mail to val_corrected_address."),
-        (O.CHECK, "A person must check: the tool found possible matches, or the street exists "
-                  "but the house number is not in the official data (it can be a new building)."),
-        (O.NO, "No such street, address parts are missing, the row is empty, or you rejected "
-               "all matches."),
-    ]:
-        line(k, v, fill=DECISION_FILL[k])
-    blank()
-
-    head("Pick a match in Excel (rows that need a choice)")
-    line("How", "On the Data sheet, click the cell in val_pick_a_match. Click the arrow. Pick "
-                "the correct address. The list shows val_match_1 to val_match_3.")
-    line("Note", "A pick in Excel fills only that cell. It does not change the mailing decision "
-                 "or the address parts. To apply picks to all columns, pick the matches in the "
-                 "validator app and download again.")
-    blank()
-
-    head("Column colors (header row of the Data sheet)")
-    ws.append([None, _c(ws, "There is one header row, so filters, joins, and CSV exports work. "
-                            "The header color shows the group. Click + or - above the header to "
-                            "show or hide a group.", color=INK_2)])
-    for name, cols in groups:
-        shown = ", ".join(cols[:6]) + (f", ... ({len(cols)} columns)" if len(cols) > 6 else "")
-        ws.append([None, _c(ws, name, bold=True, color="FFFFFF", fill=O.GROUP_COLOR[name]),
-                   _c(ws, f"{O.GROUP_HELP[name]} Columns: {shown}", wrap=True)])
-    blank()
-
-    head("How to read the Dashboard")
-    for k, v in [
-        ("Correct before", "Rows that were correct in your original file (status VALID)."),
-        ("OK to mail", "Rows with mailing decision 1 OK TO MAIL: VALID, FIXED (by the tool or "
-                       "by your choice), and rows that you kept."),
-        ("Improvement", "OK to mail minus correct before, in percent of all rows. This is how "
-                        "much of your file the validator made ready to mail."),
-        ("What the validator fixed", "The kinds of change in FIXED rows. One row can have more "
-                                     "than one change, so the sum can be more than the FIXED count."),
-        ("Same address", "Rows that go to an address that other rows also go to, and likely "
-                         "duplicate letters (the same name at the same address)."),
-        ("The numbers", "All numbers are formulas that count the rows on the Data sheet. If you "
-                        "change the Data sheet, they change too."),
-    ]:
-        line(k, v)
-    blank()
-
-    head("Status codes (val_status_code)")
-    for k, v in STATUS_HELP:
-        line(k, v, fill=STATUS_FILL.get(k))
-    blank()
-
-    head("The columns of the Data sheet, in order")
-    for k, v in COLUMN_HELP:
-        line(k, v)
+               _c(ws, "Works if the CSV is in the same folder as this file.", color=INK_2)])
+    ws.append([None, _c(ws, "Or", color=INK_2),
+               _c(ws, "Open the Data sheet. File > Save As > CSV UTF-8.", color=INK_2)])
 
 
 def _bar(title: str, cats: Reference, vals: Reference, *, horizontal: bool, height: float,
