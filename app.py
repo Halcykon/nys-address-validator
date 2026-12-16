@@ -5,6 +5,7 @@ Start:  streamlit run app.py   (or double-click "Start Validator.bat")
 from __future__ import annotations
 
 import io
+import sys
 import time
 from pathlib import Path
 
@@ -24,7 +25,7 @@ STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET",
 st.set_page_config(page_title="NY Address Validator", page_icon="📍", layout="wide")
 
 
-@st.cache_resource
+@st.cache_resource(show_spinner="Loading the address database (only at the first start)...")
 def get_matcher(path: str) -> StatewideMatcher:
     return StatewideMatcher(path)
 
@@ -42,6 +43,34 @@ def read_csv(f) -> pd.DataFrame:
         except UnicodeDecodeError:
             continue
     raise ValueError("Cannot read the file encoding")
+
+
+class DiskFile:
+    """A CSV file from the disk that acts like a file from st.file_uploader."""
+
+    def __init__(self, name: str, data: bytes):
+        self.name = name
+        self._data = data
+
+    def getvalue(self) -> bytes:
+        return self._data
+
+
+@st.cache_data(show_spinner="Reading the file ...", max_entries=4)
+def _read_startup_file(path: str, mtime: float) -> bytes:
+    return Path(path).read_bytes()
+
+
+def startup_files(args: list[str]) -> list[DiskFile]:
+    """The CSV files given on the command line. Shows an error for a bad path."""
+    out = []
+    for a in args:
+        p = Path(a.strip('"'))
+        if not p.is_file():
+            st.error(f"Cannot find the file: {a}")
+            continue
+        out.append(DiskFile(p.name, _read_startup_file(str(p), p.stat().st_mtime)))
+    return out
 
 
 # ---------------------------------------------------------------- sidebar
@@ -91,6 +120,13 @@ st.write("Drop CSV files. The tool marks each address as **VALID**, **FIXED**, "
          "All work stays on this computer.")
 
 files = st.file_uploader("CSV files", type=["csv", "txt"], accept_multiple_files=True)
+if not files:
+    # Files that were dragged onto "Start Validator.bat" (passed after "--").
+    files = startup_files(sys.argv[1:])
+    if files:
+        st.success("Opened the file(s) that you dragged onto Start Validator.bat: "
+                   + ", ".join(f.name for f in files)
+                   + ". To use other files, drop them in the box above.")
 if not files:
     st.info("Tip: split columns (house number, street, unit, city, ZIP) give the best results. "
             "One full-address column also works.")

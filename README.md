@@ -152,8 +152,11 @@ Start Validator.bat also installs the packages again when one of them is missing
 
 ## How to use
 
-1. Double-click **Start Validator.bat**.
-2. Drag one or more CSV files into the drop zone.
+1. Double-click **Start Validator.bat**. Your browser shows a progress bar
+   while the validator starts (usually 5-30 seconds), then opens the validator.
+   Streamlit does not ask for an email address.
+2. Drag one or more CSV files into the drop zone. Or, in step 1, drag the CSV
+   files onto **Start Validator.bat**: the validator opens with these files.
 3. Check the column selections. The tool guesses them from the header names.
 4. Click **Validate**.
 5. Make a choice for the REVIEW rows in one of the three tabs:
