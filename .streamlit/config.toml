@@ -2,6 +2,8 @@
 address = "localhost"
 port = 8501
 maxUploadSize = 1000
+# Do not ask for an email address on the first start (Streamlit 1.46+).
+showEmailPrompt = false
 
 [browser]
 gatherUsageStats = false

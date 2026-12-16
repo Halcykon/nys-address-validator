@@ -39,6 +39,15 @@ if not exist "data\ny_addresses.duckdb" if not exist "data\sample.duckdb" (
   ".venv\Scripts\python.exe" scripts\build_pad.py sample\sample_pad_bobaadr.txt --db data\sample.duckdb
   if errorlevel 1 goto :failed
 )
+REM Streamlit asks for an email address on its first start. Answer it once with
+REM "no email" (the same as pressing Enter), so the validator starts at once.
+if not exist "%USERPROFILE%\.streamlit\credentials.toml" (
+  mkdir "%USERPROFILE%\.streamlit" 2>nul
+  > "%USERPROFILE%\.streamlit\credentials.toml" (
+    echo [general]
+    echo email = ""
+  )
+)
 echo Opening http://localhost:8501 ... Close this window to stop the validator.
 ".venv\Scripts\python.exe" -m streamlit run app.py
 exit /b 0
