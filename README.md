@@ -152,6 +152,11 @@ Start Validator.bat also installs the packages again when one of them is missing
 
 ## How to use
 
+Tip: double-click **Make Desktop Shortcut.bat** one time. It puts a
+**NY Address Validator** shortcut with an icon on your desktop (no admin
+rights). The shortcut does the same as **Start Validator.bat**, and you can
+drag CSV files onto it too. If you move the folder, run it again.
+
 1. Double-click **Start Validator.bat**. Your browser shows a progress bar
    while the validator starts (usually 5-30 seconds), then opens the validator.
    Streamlit does not ask for an email address.
