@@ -228,7 +228,7 @@ LABELS = {
 }
 
 
-def changed(n: int, msg: str = "Saved {n:,} choices.") -> None:
+def changed(n: int, msg: str = "Saved {n:,} choice(s).") -> None:
     st.session_state.result = res
     st.session_state.pop("xlsx", None)
     st.session_state.pop("csv", None)
@@ -283,7 +283,44 @@ if saved is not None and len(saved):
 pending = res[res.status == "REVIEW"]
 st.write(f"**{len(pending):,} rows need your choice (REVIEW).** "
          "Pick a fix one row at a time, or apply one choice to a group of rows.")
-undo_slot = st.container()
+@st.dialog("Keyboard shortcuts")
+def show_keys() -> None:
+    st.markdown("""
+**Review one by one** (the review tab must be open)
+
+| Key | What it does |
+|:---:|---|
+| **1**, **2**, **3** | Pick Match 1, 2 or 3. Saves the row and opens the next row that needs a choice. |
+| **4** | Keep the address as entered |
+| **5** | Reject (none of these) |
+| **←** | Back to the row before |
+| **→** | Skip this row |
+
+**Everywhere** (not in the table tab)
+
+| Key | What it does |
+|:---:|---|
+| **Ctrl+Z** | Undo the last choice, also a bulk choice |
+| **?** | Show this window |
+| **Esc** | Close this window |
+
+The keys do nothing while the cursor is in a text box. Click an empty part of the page first.
+""")
+
+
+# Key boxes: the shortcut key in a box in front of the button text (choices, Back, Skip, Undo).
+st.markdown("""<style>
+[class*="st-key-kb-"] span[data-has-shortcut] { display: flex; align-items: center; gap: .6rem; }
+[class*="st-key-kb-"] kbd { order: -1; flex: 0 0 auto; min-width: 1.8rem; text-align: center;
+    font-weight: 600; border: 1px solid currentColor; border-radius: 4px; padding: 0 .3rem; opacity: .8; }
+.st-key-kb-choices button { justify-content: flex-start; text-align: left; }
+.st-key-kb-choices button > div, .st-key-kb-choices span[data-has-shortcut] {
+    width: 100%; justify-content: flex-start; }
+.st-key-kb-help p::before { content: "?"; display: inline-block; min-width: 1.8rem; margin-right: .6rem;
+    text-align: center; font-weight: 600; border: 1px solid currentColor; border-radius: 4px;
+    padding: 0 .3rem; opacity: .8; }
+</style>""", unsafe_allow_html=True)
+undo_slot = st.container(key="kb-undo")
 tab_one, tab_bulk, tab_all = st.tabs(
     ["👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"],
     **({"key": "view_tab", "on_change": "rerun"} if HAS_KEYS else {}))
@@ -294,9 +331,9 @@ keys_on = HAS_KEYS and bool(getattr(tab_one, "open", False))
 undo_stack = st.session_state.get("undo", [])
 undo_key = "Ctrl+Z" if HAS_KEYS and not getattr(tab_all, "open", False) else None
 if undo_stack or HAS_KEYS:
-    u1, u2 = undo_slot.columns([1, 4], vertical_alignment="center")
+    u1, u2, u3 = undo_slot.columns([1, 3, 1], vertical_alignment="center")
     last = len(undo_stack[-1]["snap"]) if undo_stack else 0
-    if key_button(u1, "↶ Undo" + (f" ({last:,} rows)" if last > 1 else ""), undo_key,
+    if key_button(u1, "Undo" + (f" ({last:,} rows)" if last > 1 else ""), undo_key,
                   disabled=not undo_stack, width="stretch"):
         step = undo_stack.pop()
         n = review_store.put_back(res, step["snap"])
@@ -305,6 +342,23 @@ if undo_stack or HAS_KEYS:
         st.rerun()
     u2.caption("Your choices are saved on this computer after each pick. If you close the tool, "
                "drop the same files again and click **Continue where I stopped**.")
+    if HAS_KEYS:
+        if u3.container(key="kb-help").button("Shortcuts", width="stretch",
+                                              help="Press ? to see all keyboard shortcuts"):
+            show_keys()
+        # Streamlit shortcuts do not take punctuation keys, so ? (and $) open the window here.
+        st.html("""<script>
+        if (!window.__nysKeyHelp) {
+          window.__nysKeyHelp = true;
+          document.addEventListener("keydown", (e) => {
+            if (e.key !== "?" && e.key !== "$") return;
+            const t = e.target;
+            if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+            const b = document.querySelector(".st-key-kb-help button");
+            if (b) { e.preventDefault(); b.click(); }
+          });
+        }
+        </script>""", unsafe_allow_javascript=True)
 
 
 def go_next_open(ids: list, pos: int) -> int:
@@ -360,16 +414,7 @@ with tab_one:
             buttons += [("Keep as entered", "Keep my address as entered", "4"),
                         ("Reject", "None of these: mark REJECTED", "5")]
             pick = None
-            # Key first, in one column, and the text left-aligned: easy to scan.
-            st.markdown("""<style>
-            .st-key-choices button { justify-content: flex-start; text-align: left; }
-            .st-key-choices button > div, .st-key-choices span[data-has-shortcut] {
-                width: 100%; justify-content: flex-start; }
-            .st-key-choices span[data-has-shortcut] { display: flex; align-items: center; gap: .75rem; }
-            .st-key-choices kbd { order: -1; flex: 0 0 1.8rem; text-align: center; font-weight: 600;
-                border: 1px solid currentColor; border-radius: 4px; padding: 0 .3rem; opacity: .8; }
-            </style>""", unsafe_allow_html=True)
-            box = st.container(key="choices")
+            box = st.container(key="kb-choices")
             for choice, label, key in buttons:
                 is_saved = choice == saved
                 if key_button(box, label, key if keys_on else None, key=f"pick-{idx}-{key}",
@@ -381,20 +426,18 @@ with tab_one:
                 changed(choose([idx], pick))
                 st.session_state.review_pos = go_next_open(ids, pos)
                 st.rerun()
-        b1, b2, _ = st.columns([1, 1, 4])
-        if key_button(b1, "◀ Back", "Left" if keys_on else None,
+        b1, b2, _ = st.container(key="kb-nav").columns([1, 1, 4])
+        if key_button(b1, "Back", "Left" if keys_on else None,
                       disabled=pos == 0, width="stretch"):
             st.session_state.review_pos = pos - 1
             st.rerun()
-        if key_button(b2, "Skip ▶", "Right" if keys_on else None,
+        if key_button(b2, "Skip", "Right" if keys_on else None,
                       disabled=pos == len(ids) - 1, width="stretch"):
             st.session_state.review_pos = pos + 1
             st.rerun()
         if keys_on:
-            st.caption("⌨️ **Keys:** **1**, **2**, **3** pick a match · **4** keeps the address as "
-                       "entered · **5** rejects · **←** back · **→** skip · **Ctrl+Z** undo. A pick "
-                       "saves the row and opens the next row that needs a choice. To change a pick, "
-                       "press **Ctrl+Z**, or press **←** and pick again.")
+            st.caption("⌨️ Press **1**-**5** to pick · **←** back · **→** skip · **Ctrl+Z** undo · "
+                       "**?** all shortcuts. A pick saves the row and opens the next row.")
         else:
             st.caption("Keyboard shortcuts need Streamlit 1.55 or newer. To get them, close the "
                        "tool, delete the `.venv` folder, and start the tool again. Portable ZIP: "
