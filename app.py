@@ -5,6 +5,7 @@ Start:  streamlit run app.py   (or double-click "Start Validator.bat")
 from __future__ import annotations
 
 import io
+import json
 import time
 from pathlib import Path
 
@@ -14,7 +15,8 @@ import streamlit as st
 from validator import nyc_geosupport
 from validator.choices import CHOICES, GROUPS, apply_choice, highlight, problem_group
 from validator.pipeline import FIELDS, guess_mapping, validate
-from validator.report import arrange, build_report, with_review_problem
+from validator import output as out_cols
+from validator.report import build_report, output_table
 from validator.statewide_duckdb import StatewideMatcher
 
 ROOT = Path(__file__).parent
@@ -43,6 +45,27 @@ def read_csv(f) -> pd.DataFrame:
         except UnicodeDecodeError:
             continue
     raise ValueError("Cannot read the file encoding")
+
+
+OUTPUT_CHOICES = ROOT / "data" / "output_columns.json"
+
+
+def load_output_choices() -> dict:
+    """Saved output-column choices, by the column names of the input file."""
+    try:
+        return json.loads(OUTPUT_CHOICES.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_output_choice(key: str, choice: dict) -> None:
+    data = load_output_choices()
+    data[key] = choice
+    try:
+        OUTPUT_CHOICES.parent.mkdir(exist_ok=True)
+        OUTPUT_CHOICES.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except OSError:
+        pass  # a read-only folder: the choice is kept for this session only
 
 
 # ---------------------------------------------------------------- sidebar
@@ -161,11 +184,9 @@ if st.button(f"Validate {total:,} rows", type="primary"):
         st.session_state.pop("review_name", None)
         st.session_state.pop("xlsx", None)
         st.session_state.pop("csv", None)
-        # For the download: the input columns, and which of them hold the address.
-        mapped = {c for m in mappings.values() for c in m.values() if c}
+        # For the download: the columns of the input files.
         st.session_state.in_cols = list(dict.fromkeys(
             c for df in frames.values() for c in df.columns if c in res.columns))
-        st.session_state.addr_cols = [c for c in st.session_state.in_cols if c in mapped]
 
 if "result" not in st.session_state:
     st.stop()
@@ -356,23 +377,41 @@ with tab_all:
 
 # Download.
 st.subheader("4. Download")
-addr_cols = [c for c in st.session_state.get("addr_cols", []) if c in res.columns]
 in_cols = [c for c in st.session_state.get("in_cols", []) if c in res.columns]
-first = st.multiselect(
-    "Your columns to show first (for example an ID, a name, a mail class)",
-    in_cols, default=[c for c in st.session_state.get(
-        "first_cols", [c for c in in_cols if c not in addr_cols]) if c in in_cols],
-    help="The file starts with these columns, in the order that you select them. Then: "
-         "Original address, Corrected address, Result, Why, Suggestions. Then your other "
-         "columns, and the technical columns at the end.")
-if first != st.session_state.get("first_cols"):
-    st.session_state.first_cols = first
+layout_key = "|".join(sorted(map(str, in_cols)))
+saved = load_output_choices().get(layout_key, {})
+pick = lambda cols: [c for c in cols if c in in_cols]  # noqa: E731
+with st.expander("Columns of the output file", expanded=not saved):
+    st.caption("Your selection is saved for files with the same columns. Columns that you do "
+               "not select move to the end of the file with the prefix src_ (from the source file).")
+    o1, o2 = st.columns(2)
+    none = "(none)"
+    id_guess = saved.get("id") or out_cols.guess_column(in_cols, out_cols.ID_HINT)
+    id_col = o1.selectbox("ID column (the join key, for example letter ID)", [none] + in_cols,
+                          index=([none] + in_cols).index(id_guess) if id_guess in in_cols else 0,
+                          help="The file checks it for empty and repeated IDs.")
+    name_guess = saved.get("name") or out_cols.guess_column(in_cols, out_cols.NAME_HINT)
+    name_col = o2.selectbox("Person name column (to find duplicate letters)", [none] + in_cols,
+                            index=([none] + in_cols).index(name_guess) if name_guess in in_cols else 0)
+    id_col = None if id_col == none else id_col
+    name_col = None if name_col == none else name_col
+    default_first = pick(saved.get("first", [c for c in (id_col, name_col) if c]))
+    first = st.multiselect("Show first, after the mailing decision (in this order)", in_cols,
+                           default=default_first)
+    near = st.multiselect("Show after the validator's columns (for example the source row)",
+                          [c for c in in_cols if c not in first],
+                          default=[c for c in pick(saved.get("near", [])) if c not in first])
+choice = {"id": id_col, "name": name_col, "first": first, "near": near}
+if choice != saved and in_cols:
+    save_output_choice(layout_key, choice)
+if choice != st.session_state.get("out_choice"):
+    st.session_state.out_choice = choice
     st.session_state.pop("xlsx", None)
     st.session_state.pop("csv", None)
+opts = dict(id_col=id_col, name_col=name_col, first=first, near=near)
 c1, c2 = st.columns(2)
 if "csv" not in st.session_state:  # big files: make the CSV once, not on each click
-    st.session_state.csv = arrange(with_review_problem(res), first, addr_cols).to_csv(
-        index=False).encode("utf-8-sig")
+    st.session_state.csv = output_table(res, **opts).to_csv(index=False).encode("utf-8-sig")
 c1.download_button("Download CSV", st.session_state.csv,
                    "validated_addresses.csv", "text/csv")
 # Excel takes long for big files, so make it only when asked.
@@ -383,8 +422,7 @@ if "xlsx" not in st.session_state:
             if matcher.pad:
                 ref += f" + NYC PAD {matcher.meta.get('pad_file', '')}"
             st.session_state.xlsx = build_report(
-                res, run_seconds=st.session_state.get("secs"), reference=ref,
-                first=first, address_cols=addr_cols)
+                res, run_seconds=st.session_state.get("secs"), reference=ref, **opts)
         st.rerun()
 else:
     c2.download_button("Download Excel report", st.session_state.xlsx, "validated_addresses.xlsx",

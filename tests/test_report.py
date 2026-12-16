@@ -10,7 +10,8 @@ from openpyxl import load_workbook
 
 from validator.choices import apply_choice
 from validator.pipeline import guess_mapping, validate
-from validator.report import arrange, build_report, summarize, with_review_problem
+from validator import output as O
+from validator.report import build_report, output_table, summarize
 from validator.statewide_duckdb import StatewideMatcher
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,31 +34,57 @@ def res():
     return out
 
 
-def test_arrange_puts_the_main_columns_first(res):
-    out = arrange(with_review_problem(res), first=["id"],
-                  address_cols=["house_number", "street", "apt", "city", "zip"])
+def test_output_columns_in_the_agreed_order(res):
+    r = res.copy()
+    r.insert(2, "letter_id", [f"{i:06d}" for i in range(len(r))])
+    r["person_name"] = "JANE SAMPLE"
+    out = output_table(r, id_col="letter_id", name_col="person_name",
+                       first=["letter_id", "person_name"], near=["id"])
     cols = list(out.columns)
-    assert cols[:6] == ["id", "Original address", "Corrected address", "Result", "Why", "Suggestions"]
-    assert cols.index("zip") < cols.index("status") < cols.index("review_problem")
-    assert len(cols) == len(res.columns) + 3  # nothing removed; Result, Suggestions, review_problem added
-    assert set(out["Result"]) <= {"OK", "FIXED", "CHECK", "NOT FOUND"}
-    rv = out[out.status == "REVIEW"]
-    assert (rv["Suggestions"].str.len() > 0).all()
-    assert (out.loc[out.status != "REVIEW", "Suggestions"] == "").all()
+    assert cols[:8] == [O.DECISION, "letter_id", "person_name", O.ORIGINAL, O.CORRECTED,
+                        O.WHAT_COL, O.DETAILS, O.PICK]
+    assert cols[8:16] == O.PARTS + O.HOUSEHOLD
+    assert cols[16:21] == ["id", "val_status_code"] + O.MATCHES
+    assert [c for c in cols if c.startswith("src_")] == [
+        "src_house_number", "src_street", "src_apt", "src_city", "src_zip"]
+    assert len(out) == len(r) and list(out.index) == list(r.index)
+    assert set(out[O.DECISION]) <= set(O.DECISIONS)
+    ok = out[O.DECISION] == O.OK
+    assert (out.loc[ok, O.CORRECTED] != "").all()
+    assert (out.loc[~ok, ["val_street_line", "val_zip", O.CORRECTED]] == "").all().all()
+    rv = out.val_status_code == "REVIEW"
+    assert (out.loc[rv, "val_match_1"] != "").all() and (out.loc[~rv, "val_match_1"] == "").all()
+    assert out[O.ID_REPEAT].eq(1).all()
 
 
-def test_arrange_renames_input_columns_with_the_same_name():
-    df = pd.DataFrame({"Why": ["x"], "status": ["VALID"], "reason": ["exact match"],
-                       "input_address": ["1 A St"], "std_address": ["1 A ST"]})
-    out = arrange(df)
-    assert "input_Why" in out and list(out["Why"]) == ["exact match"]
+def test_usps_style():
+    assert O.usps_street("WEST 42ND STREET") == "W 42ND ST"
+    assert O.usps_street("PARK AVENUE SOUTH") == "PARK AVE S"
+    assert O.usps_street("EAST STREET") == "EAST ST"
+    assert O.usps_street("ROUTE 9") == "ROUTE 9"
+    assert O.usps_option("334 STATE STREET, ALBANY NY 12207") == "334 STATE ST, ALBANY NY 12207"
+    assert O.usps_line("49", "STATE STREET", "3", "Albany", "12207") == "49 STATE ST UNIT 3, ALBANY NY 12207"
+
+
+def test_same_address_and_duplicate_ids():
+    base = {"status": "VALID", "reason": "exact match", "std_house": "1", "std_street": "A STREET",
+            "std_unit": "", "std_city": "ALBANY", "std_zip": "12207", "input_address": "1 A St"}
+    df = pd.DataFrame([base | {"id": "7", "name": "Ann"}, base | {"id": "7", "name": "ANN "},
+                       base | {"id": "", "name": "Bob"},
+                       base | {"id": "9", "name": "Cy", "status": "REVIEW", "reason": "x: y"}])
+    out = O.build_output(df, id_col="id", name_col="name", first=["id"])
+    assert list(out[O.HOUSEHOLD[1]].fillna(0)) == [3, 3, 3, 0]
+    assert list(out[O.HOUSEHOLD[2]]) == ["YES", "YES", "NO", ""]
+    assert out[O.HOUSEHOLD[0]].iloc[0] == out[O.HOUSEHOLD[0]].iloc[2] != ""
+    assert list(out[O.ID_REPEAT]) == [2, 2, 0, 1]
+    assert "src_name" in out  # not selected: moved to the end with the prefix
 
 
 def test_report_has_3_sheets_and_formulas_that_count_the_data(res):
     r = res.copy()
     apply_choice(r, r.index[r.status == "REVIEW"][:1], "Match 1")
     r.loc[r.index[0], "reason"] = "=1+1"  # input text must never become a formula
-    wb = load_workbook(io.BytesIO(build_report(r, first=["id"])))
+    wb = load_workbook(io.BytesIO(build_report(r, first=["id"], id_col="id")))
     assert wb.sheetnames == ["README", "Dashboard", "Data"]
     dash = wb["Dashboard"]
     formulas = [c.value for row in dash.iter_rows() for c in row
@@ -66,9 +93,14 @@ def test_report_has_3_sheets_and_formulas_that_count_the_data(res):
     assert any("COUNTA('Data'!" in f for f in formulas)
     data = wb["Data"]
     head = [c.value for c in data[1]]
-    assert head[:6] == ["id", "Original address", "Corrected address", "Result", "Why", "Suggestions"]
+    assert head[:5] == [O.DECISION, "id", O.ORIGINAL, O.CORRECTED, O.WHAT_COL]
     assert data.max_row == len(r) + 1
-    why = head.index("Why") + 1
+    from openpyxl.utils import get_column_letter as gl
+    m1, m3 = gl(head.index("val_match_1") + 1), gl(head.index("val_match_3") + 1)
+    assert data.data_validations.dataValidation[0].formula1 == f"${m1}2:${m3}2"
+    assert str(data.data_validations.dataValidation[0].sqref).startswith(gl(head.index(O.PICK) + 1))
+    assert data.column_dimensions[m1].outline_level == 1
+    why = head.index(O.DETAILS) + 1
     assert data.cell(2, why).value == "=1+1" and data.cell(2, why).data_type == "s"
     readme = [c.value for row in wb["README"].iter_rows() for c in row if c.value]
     assert any(str(v).startswith('=HYPERLINK("validated_addresses.csv"') for v in readme)
@@ -79,6 +111,6 @@ def test_status_column_letter_matches_the_formulas(res):
     wb = load_workbook(io.BytesIO(build_report(res)))
     head = [c.value for c in wb["Data"][1]]
     from openpyxl.utils import get_column_letter
-    letter = get_column_letter(head.index("status") + 1)
+    letter = get_column_letter(head.index("val_status_code") + 1)
     tile = wb["Dashboard"]["B6"].value  # "Rows in your file"
     assert f"'Data'!${letter}:${letter}" in tile
