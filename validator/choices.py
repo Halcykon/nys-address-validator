@@ -117,6 +117,10 @@ GROUPS = [
 ]
 
 
+# Groups where a wrong pick changes the place (house, street or town). The app warns on these.
+RISKY_GROUPS = {name: help_ for name, help_ in GROUPS[:3]}
+
+
 def problem_group(reason: pd.Series) -> pd.Series:
     """Name of the GROUPS entry for each REVIEW reason."""
     r = reason.fillna("")

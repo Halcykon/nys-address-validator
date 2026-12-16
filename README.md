@@ -140,6 +140,9 @@ Start Validator.bat also installs the packages again when one of them is missing
    - **Review one by one**: your address is next to Match 1-3. Click a choice, or press its key. Each choice saves the row and opens the next row that needs a choice.
      - Keys: **1**, **2**, **3** = Match 1-3 · **4** = keep as entered · **5** = reject · **←** = back · **→** = skip · **Ctrl+Z** = undo the last choice (also for bulk choices).
      - Press **?** (or click **Shortcuts**) to see all keys in a window. **Esc** closes it.
+     - A yellow **Check with care** box shows on rows where the house number, street or town changes. Look at these before you press a key.
+   - **Bulk choices** for 25 rows or more ask you to confirm first. The window shows the first rows.
+   - **Download CSV** and **Download Excel** make the file when you click, so the file always has your newest choices.
      - The keys do not work while the cursor is in a text box. Click an empty area of the page first.
    - **Continue later**: the tool saves your choices on this computer (`data/review_saves`) after each choice. Drop the same files again, click **Validate**, then click **Continue where I stopped**. The saved choices are only for those exact files and columns.
    - **Bulk choices**: the REVIEW rows are in groups of the same problem. Accept Match 1 for a whole group, keep a whole group as entered, or click **Review these**.

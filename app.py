@@ -14,7 +14,7 @@ import streamlit as st
 
 from validator import nyc_geosupport
 from validator import review_store
-from validator.choices import CHOICES, GROUPS, apply_choice, highlight, problem_group
+from validator.choices import CHOICES, GROUPS, RISKY_GROUPS, apply_choice, highlight, problem_group
 from validator.pipeline import FIELDS, guess_mapping, validate
 from validator.statewide_duckdb import StatewideMatcher
 
@@ -246,6 +246,7 @@ def choose(idx, choice: str) -> int:
     idx = pd.Index(idx)
     snap = review_store.snapshot(res, idx)
     n = apply_choice(res, idx, choice)
+    st.session_state.resume = None  # a new choice ends the offer to restore old ones
     if n:
         undo = st.session_state.setdefault("undo", [])
         undo.append({"snap": snap, "pos": st.session_state.get("review_pos", 0)})
@@ -265,7 +266,9 @@ if saved is not None and len(saved):
         st.caption("Only for these exact files and columns. A Match is used only if it is still "
                    "the same address.")
         r1, r2, _ = st.columns([1.3, 1, 3])
-        if r1.button("Continue where I stopped", type="primary"):
+        # The offer can still show after a pick (the review panel redraws only itself).
+        if r1.button("Continue where I stopped", type="primary") and \
+                st.session_state.get("resume") is not None:
             ok, skip = review_store.restore(res, saved)
             st.session_state.resume = None
             st.session_state.undo = []
@@ -276,8 +279,9 @@ if saved is not None and len(saved):
                                                     if skip else ""))
             st.rerun()
         if r2.button("Start over"):
+            if st.session_state.get("resume") is not None:
+                st.session_state.save_path.unlink(missing_ok=True)
             st.session_state.resume = None
-            st.session_state.save_path.unlink(missing_ok=True)
             st.rerun()
 
 pending = res[res.status == "REVIEW"]
@@ -327,38 +331,42 @@ tab_one, tab_bulk, tab_all = st.tabs(
 # Keys work only when the review tab is open: Streamlit also renders the hidden tabs.
 keys_on = HAS_KEYS and bool(getattr(tab_one, "open", False))
 
-# Undo, for one-by-one and bulk choices. Not on the table tab, where Ctrl+Z edits the table.
-undo_stack = st.session_state.get("undo", [])
-undo_key = "Ctrl+Z" if HAS_KEYS and not getattr(tab_all, "open", False) else None
-if undo_stack or HAS_KEYS:
-    u1, u2, u3 = undo_slot.columns([1, 3, 1], vertical_alignment="center")
-    last = len(undo_stack[-1]["snap"]) if undo_stack else 0
-    if key_button(u1, "Undo" + (f" ({last:,} rows)" if last > 1 else ""), undo_key,
-                  disabled=not undo_stack, width="stretch"):
-        step = undo_stack.pop()
-        n = review_store.put_back(res, step["snap"])
-        st.session_state.review_pos = step["pos"]
-        changed(n, "Undid the last choice ({n:,} rows).")
-        st.rerun()
-    u2.caption("Your choices are saved on this computer after each pick. If you close the tool, "
-               "drop the same files again and click **Continue where I stopped**.")
-    if HAS_KEYS:
-        if u3.container(key="kb-help").button("Shortcuts", width="stretch",
-                                              help="Press ? to see all keyboard shortcuts"):
-            show_keys()
-        # Streamlit shortcuts do not take punctuation keys, so ? (and $) open the window here.
-        st.html("""<script>
-        if (!window.__nysKeyHelp) {
-          window.__nysKeyHelp = true;
-          document.addEventListener("keydown", (e) => {
-            if (e.key !== "?" && e.key !== "$") return;
-            const t = e.target;
-            if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
-            const b = document.querySelector(".st-key-kb-help button");
-            if (b) { e.preventDefault(); b.click(); }
-          });
-        }
-        </script>""", unsafe_allow_javascript=True)
+def undo_last() -> None:
+    """Put back the rows of the last choice (one row or a bulk choice)."""
+    step = st.session_state.undo.pop()
+    n = review_store.put_back(res, step["snap"])
+    st.session_state.review_pos = step["pos"]
+    changed(n, "Undid the last choice ({n:,} rows).")
+
+
+def undo_button(where, active: bool, key: str) -> bool:
+    """An Undo button. Ctrl+Z works only where active (one tab at a time)."""
+    stack = st.session_state.get("undo", [])
+    last = len(stack[-1]["snap"]) if stack else 0
+    return key_button(where, "Undo" + (f" ({last:,} rows)" if last > 1 else ""),
+                      "Ctrl+Z" if active else None, key=key, disabled=not stack, width="stretch")
+
+
+u2, u3 = undo_slot.columns([4, 1], vertical_alignment="center")
+u2.caption("Your choices are saved on this computer after each pick. If you close the tool, "
+           "drop the same files again and click **Continue where I stopped**.")
+if HAS_KEYS:
+    if u3.container(key="kb-help").button("Shortcuts", width="stretch",
+                                          help="Press ? to see all keyboard shortcuts"):
+        show_keys()
+    # Streamlit shortcuts do not take punctuation keys, so ? (and $) open the window here.
+    st.html("""<script>
+    if (!window.__nysKeyHelp) {
+      window.__nysKeyHelp = true;
+      document.addEventListener("keydown", (e) => {
+        if (e.key !== "?" && e.key !== "$") return;
+        const t = e.target;
+        if (t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName))) return;
+        const b = document.querySelector(".st-key-kb-help button");
+        if (b) { e.preventDefault(); b.click(); }
+      });
+    }
+    </script>""", unsafe_allow_javascript=True)
 
 
 def go_next_open(ids: list, pos: int) -> int:
@@ -371,7 +379,10 @@ def go_next_open(ids: list, pos: int) -> int:
 
 
 # ---- one row at a time: the input and the matches side by side.
-with tab_one:
+# A fragment: a key press redraws only this panel, not the whole page (fast with 100k rows).
+# The rest of the page is updated when you change tabs, or when all rows have a choice.
+@st.fragment
+def review_panel(keys_on: bool) -> None:
     ids = [i for i in st.session_state.get("review_ids", []) if i in res.index]
     group_name = st.session_state.get("review_name")
     if group_name:
@@ -397,6 +408,9 @@ with tab_one:
         with left:
             st.caption("Address as entered")
             st.markdown(f"### {row['input_address'] or '(empty)'}")
+            group = problem_group(pd.Series([row["reason"]])).iloc[0]
+            if row["status"] == "REVIEW" and group in RISKY_GROUPS:
+                st.warning(f"**Check with care: {group.lower()}.** {RISKY_GROUPS[group]}", icon="⚠️")
             why = "Why REVIEW" if row["status"] == "REVIEW" else "Note"
             st.caption(f"{why}: {row['reason']}")
             saved = row["choose"] if row["status"] != "REVIEW" else ""
@@ -425,16 +439,20 @@ with tab_one:
             if pick:
                 changed(choose([idx], pick))
                 st.session_state.review_pos = go_next_open(ids, pos)
-                st.rerun()
-        b1, b2, _ = st.container(key="kb-nav").columns([1, 1, 4])
+                all_done = not (res.loc[ids, "status"] == "REVIEW").any()
+                st.rerun(scope="app" if all_done else "fragment")
+        b1, b2, b3, _ = st.container(key="kb-nav").columns([1, 1, 1.3, 2.7])
         if key_button(b1, "Back", "Left" if keys_on else None,
                       disabled=pos == 0, width="stretch"):
             st.session_state.review_pos = pos - 1
-            st.rerun()
+            st.rerun(scope="fragment")
         if key_button(b2, "Skip", "Right" if keys_on else None,
                       disabled=pos == len(ids) - 1, width="stretch"):
             st.session_state.review_pos = pos + 1
-            st.rerun()
+            st.rerun(scope="fragment")
+        if undo_button(b3, keys_on, "undo-one"):
+            undo_last()
+            st.rerun(scope="fragment")
         if keys_on:
             st.caption("⌨️ Press **1**-**5** to pick · **←** back · **→** skip · **Ctrl+Z** undo · "
                        "**?** all shortcuts. A pick saves the row and opens the next row.")
@@ -443,8 +461,47 @@ with tab_one:
                        "tool, delete the `.venv` folder, and start the tool again. Portable ZIP: "
                        "open the setup page and click Repair packages.")
 
+
+with tab_one:
+    review_panel(keys_on)
+
 # ---- one choice for many rows: REVIEW rows in groups of the same problem.
+CONFIRM_FROM = 25  # ask before a bulk choice changes this many rows or more
+
+
+@st.dialog("Apply to many rows?")
+def confirm_bulk(name: str, idx: list, choice: str) -> None:
+    rows = res.loc[idx]
+    what = "use Match 1 for" if choice == "Match 1" else "keep as entered"
+    st.markdown(f"This will **{what} all {len(rows):,} rows** in the group **{name}**.")
+    if name in RISKY_GROUPS:
+        st.warning(f"**Check with care.** {RISKY_GROUPS[name]}", icon="⚠️")
+    ex = rows.head(5)
+    st.caption("First rows:")
+    st.dataframe(pd.DataFrame({"Address as entered": ex["input_address"],
+                               "Match 1": ex["option_1"]}), hide_index=True, width="stretch")
+    st.caption("You can undo this with **Undo** or **Ctrl+Z**.")
+    d1, d2 = st.columns(2)
+    if d1.button(f"Yes, apply to {len(rows):,} rows", type="primary", width="stretch"):
+        changed(choose(idx, choice))
+        st.rerun()
+    if d2.button("Cancel", width="stretch"):
+        st.rerun()
+
+
+def bulk(name: str, rows: pd.DataFrame, choice: str) -> None:
+    if len(rows) >= CONFIRM_FROM and HAS_KEYS:
+        confirm_bulk(name, list(rows.index), choice)
+    else:
+        changed(choose(rows.index, choice))
+        st.rerun()
+
+
 with tab_bulk:
+    if undo_button(st.container(key="kb-undo-bulk").columns([1, 4])[0],
+                   HAS_KEYS and bool(getattr(tab_bulk, "open", False)), "undo-bulk"):
+        undo_last()
+        st.rerun()
     if pending.empty:
         st.success("No REVIEW rows left.")
     else:
@@ -475,11 +532,9 @@ with tab_bulk:
                 st.markdown(f"Example: `{ex['input_address']}` → {highlight(ex['option_1'], ex['input_address'])}")
                 k1, k2, k3, _ = st.columns([1.3, 1.2, 1, 2])
                 if k1.button(f"Accept Match 1 for all {len(rows):,}", key=f"acc-{gi}", type="primary"):
-                    changed(choose(rows.index, "Match 1"))
-                    st.rerun()
+                    bulk(name, rows, "Match 1")
                 if k2.button(f"Keep all {len(rows):,} as entered", key=f"keep-{gi}"):
-                    changed(choose(rows.index, "Keep as entered"))
-                    st.rerun()
+                    bulk(name, rows, "Keep as entered")
                 if k3.button("Review these", key=f"rev-{gi}"):
                     st.session_state.review_ids = list(rows.index)
                     st.session_state.review_pos = 0
@@ -526,23 +581,40 @@ with tab_all:
 # Download.
 st.subheader("4. Download")
 c1, c2 = st.columns(2)
-if "csv" not in st.session_state:  # big files: make the CSV once, not on each click
-    st.session_state.csv = res.to_csv(index=False).encode("utf-8-sig")
-c1.download_button("Download CSV", st.session_state.csv,
-                   "validated_addresses.csv", "text/csv")
-# Excel takes long for big files, so make it only when asked.
-if "xlsx" not in st.session_state:
-    if c2.button("Prepare Excel file"):
-        with st.spinner("Making the Excel file ..."):
-            xbuf = io.BytesIO()
-            with pd.ExcelWriter(xbuf, engine="openpyxl") as xw:
-                res.to_excel(xw, index=False, sheet_name="All")
-                for s_ in ["REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE"]:
-                    part = res[res.status == s_]
-                    if len(part):
-                        part.to_excel(xw, index=False, sheet_name=s_)
-            st.session_state.xlsx = xbuf.getvalue()
-        st.rerun()
+
+
+def make_csv() -> bytes:
+    return res.to_csv(index=False).encode("utf-8-sig")
+
+
+def make_xlsx() -> bytes:
+    xbuf = io.BytesIO()
+    with pd.ExcelWriter(xbuf, engine="openpyxl") as xw:
+        res.to_excel(xw, index=False, sheet_name="All")
+        for s_ in ["REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE"]:
+            part = res[res.status == s_]
+            if len(part):
+                part.to_excel(xw, index=False, sheet_name=s_)
+    return xbuf.getvalue()
+
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+if HAS_KEYS:
+    # The file is made when you click, with all choices up to that moment
+    # (the review panel does not redraw this part of the page).
+    c1.download_button("Download CSV", make_csv, "validated_addresses.csv", "text/csv")
+    c2.download_button("Download Excel", make_xlsx, "validated_addresses.xlsx", XLSX_MIME,
+                       help="Big files take some time to make.")
 else:
-    c2.download_button("Download Excel", st.session_state.xlsx, "validated_addresses.xlsx",
-                       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    if "csv" not in st.session_state:  # big files: make the CSV once, not on each click
+        st.session_state.csv = make_csv()
+    c1.download_button("Download CSV", st.session_state.csv, "validated_addresses.csv", "text/csv")
+    # Excel takes long for big files, so make it only when asked.
+    if "xlsx" not in st.session_state:
+        if c2.button("Prepare Excel file"):
+            with st.spinner("Making the Excel file ..."):
+                st.session_state.xlsx = make_xlsx()
+            st.rerun()
+    else:
+        c2.download_button("Download Excel", st.session_state.xlsx, "validated_addresses.xlsx",
+                           XLSX_MIME)
