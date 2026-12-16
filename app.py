@@ -4,6 +4,7 @@ Start:  streamlit run app.py   (or double-click "Start Validator.bat")
 """
 from __future__ import annotations
 
+import inspect
 import io
 import time
 from pathlib import Path
@@ -22,6 +23,20 @@ DB_SAMPLE = ROOT / "data" / "sample.duckdb"
 STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "EMPTY"]
 
 st.set_page_config(page_title="NY Address Validator", page_icon="📍", layout="wide")
+
+
+# Keyboard shortcuts on buttons (Streamlit 1.52+) and tabs that know which one is open (1.55+).
+HAS_KEYS = ("shortcut" in inspect.signature(st.button).parameters
+            and "on_change" in inspect.signature(st.tabs).parameters)
+
+
+def key_button(where, label: str, shortcut: str | None, **kw) -> bool:
+    """A button with a keyboard shortcut, if this Streamlit version has them."""
+    if HAS_KEYS and shortcut:
+        kw["shortcut"] = shortcut
+    if not HAS_KEYS:
+        kw.pop("width", None)
+    return where.button(label, **kw)
 
 
 @st.cache_resource
@@ -215,7 +230,21 @@ st.subheader("3. Check the results")
 pending = res[res.status == "REVIEW"]
 st.write(f"**{len(pending):,} rows need your choice (REVIEW).** "
          "Pick a fix one row at a time, or apply one choice to a group of rows.")
-tab_one, tab_bulk, tab_all = st.tabs(["👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"])
+tab_one, tab_bulk, tab_all = st.tabs(
+    ["👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"],
+    **({"key": "view_tab", "on_change": "rerun"} if HAS_KEYS else {}))
+# Keys work only when the review tab is open: Streamlit also renders the hidden tabs.
+keys_on = HAS_KEYS and bool(getattr(tab_one, "open", False))
+
+
+def go_next_open(ids: list, pos: int) -> int:
+    """Position of the next row that still needs a choice (after pos, then from the start)."""
+    status = res.loc[ids, "status"].tolist()
+    for p in list(range(pos + 1, len(ids))) + list(range(0, pos + 1)):
+        if status[p] == "REVIEW":
+            return p
+    return pos
+
 
 # ---- one row at a time: the input and the matches side by side.
 with tab_one:
@@ -237,36 +266,59 @@ with tab_one:
         row = res.loc[idx]
         done = int((res.loc[ids, "status"] != "REVIEW").sum())
         st.progress(done / len(ids), text=f"Row {pos + 1:,} of {len(ids):,} · {done:,} decided")
+        if done == len(ids):
+            st.success("All rows in this list have a choice. Download the results below, "
+                       "or go back to change a choice.")
         left, right = st.columns(2)
         with left:
             st.caption("Address as entered")
             st.markdown(f"### {row['input_address'] or '(empty)'}")
-            st.caption(f"Why REVIEW: {row['reason']}")
-            st.caption(f"File: {row.get('source_file', '')} · status now: **{row['status']}**")
+            why = "Why REVIEW" if row["status"] == "REVIEW" else "Note"
+            st.caption(f"{why}: {row['reason']}")
+            saved = row["choose"] if row["status"] != "REVIEW" else ""
+            st.caption(f"File: {row.get('source_file', '')} · status now: **{row['status']}**"
+                       + (f" · your choice: **{saved}**" if saved else ""))
         with right:
-            st.caption("Pick the correct address. **Bold** words differ from your input.")
-            opts, labels = [], []
+            st.caption("Click the correct address" + (" or press its number key" if keys_on else "")
+                       + ". **Bold** words differ from your input.")
+            # The key for each choice is always the same: 1-3 Match, 4 Keep, 5 Reject.
+            buttons = []
             for k in (1, 2, 3):
                 line = row.get(f"option_{k}", "")
                 if line:
-                    opts.append(f"Match {k}")
-                    labels.append(f"Match {k}: {highlight(line, row['input_address'])}")
-            opts += ["Keep as entered", "Reject"]
-            labels += ["Keep my address as entered", "None of these: mark REJECTED"]
-            current = row["choose"] if row["choose"] in opts else opts[0]
-            pick = st.radio("Choice", opts, index=opts.index(current), key=f"pick-{idx}",
-                            format_func=lambda o: labels[opts.index(o)], label_visibility="collapsed")
-        b1, b2, b3, _ = st.columns([1, 1.4, 1, 4])
-        if b1.button("◀ Back", disabled=pos == 0):
+                    buttons.append((f"Match {k}", f"Match {k}: {highlight(line, row['input_address'])}", str(k)))
+            buttons += [("Keep as entered", "Keep my address as entered", "4"),
+                        ("Reject", "None of these: mark REJECTED", "5")]
+            pick = None
+            for choice, label, key in buttons:
+                is_saved = choice == saved
+                if key_button(st, label, key if keys_on else None, key=f"pick-{idx}-{key}",
+                              type="primary" if is_saved else "secondary",
+                              icon=":material/check_circle:" if is_saved else None,
+                              width="stretch"):
+                    pick = choice
+            if pick:
+                changed(apply_choice(res, [idx], pick))
+                st.session_state.review_pos = go_next_open(ids, pos)
+                st.rerun()
+        b1, b2, _ = st.columns([1, 1, 4])
+        if key_button(b1, "◀ Back", "Left" if keys_on else None,
+                      disabled=pos == 0, width="stretch"):
             st.session_state.review_pos = pos - 1
             st.rerun()
-        if b2.button("Save and next ▶", type="primary"):
-            changed(apply_choice(res, [idx], pick))
-            st.session_state.review_pos = min(pos + 1, len(ids) - 1)
-            st.rerun()
-        if b3.button("Skip ▶", disabled=pos == len(ids) - 1):
+        if key_button(b2, "Skip ▶", "Right" if keys_on else None,
+                      disabled=pos == len(ids) - 1, width="stretch"):
             st.session_state.review_pos = pos + 1
             st.rerun()
+        if keys_on:
+            st.caption("⌨️ **Keys:** **1**, **2**, **3** pick a match · **4** keeps the address as "
+                       "entered · **5** rejects · **←** back · **→** skip. A pick saves the row and "
+                       "opens the next row that needs a choice. To change a pick, press **←** and "
+                       "pick again.")
+        else:
+            st.caption("Keyboard shortcuts need Streamlit 1.55 or newer. To get them, close the "
+                       "tool, delete the `.venv` folder, and start the tool again. Portable ZIP: "
+                       "open the setup page and click Repair packages.")
 
 # ---- one choice for many rows: REVIEW rows in groups of the same problem.
 with tab_bulk:
