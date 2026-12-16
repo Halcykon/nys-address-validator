@@ -38,6 +38,7 @@ def key_button(where, label: str, shortcut: str | None, **kw) -> bool:
         kw["shortcut"] = shortcut
     if not HAS_KEYS:
         kw.pop("width", None)
+        kw.pop("icon_position", None)
     return where.button(label, **kw)
 
 
@@ -359,11 +360,21 @@ with tab_one:
             buttons += [("Keep as entered", "Keep my address as entered", "4"),
                         ("Reject", "None of these: mark REJECTED", "5")]
             pick = None
+            # Key first, in one column, and the text left-aligned: easy to scan.
+            st.markdown("""<style>
+            .st-key-choices button { justify-content: flex-start; text-align: left; }
+            .st-key-choices button > div, .st-key-choices span[data-has-shortcut] {
+                width: 100%; justify-content: flex-start; }
+            .st-key-choices span[data-has-shortcut] { display: flex; align-items: center; gap: .75rem; }
+            .st-key-choices kbd { order: -1; flex: 0 0 1.8rem; text-align: center; font-weight: 600;
+                border: 1px solid currentColor; border-radius: 4px; padding: 0 .3rem; opacity: .8; }
+            </style>""", unsafe_allow_html=True)
+            box = st.container(key="choices")
             for choice, label, key in buttons:
                 is_saved = choice == saved
-                if key_button(st, label, key if keys_on else None, key=f"pick-{idx}-{key}",
+                if key_button(box, label, key if keys_on else None, key=f"pick-{idx}-{key}",
                               type="primary" if is_saved else "secondary",
-                              icon=":material/check_circle:" if is_saved else None,
+                              icon=":material/check_circle:" if is_saved else None, icon_position="right",
                               width="stretch"):
                     pick = choice
             if pick:
