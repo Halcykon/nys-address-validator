@@ -82,7 +82,11 @@ is installed on the computer.
 
 1. Copy this folder to your computer, for example to `C:\Users\<you>\ny-address-validator`.
 2. Double-click **Start Validator.bat**. On the first start, it installs the Python packages into the `.venv` folder (1-2 minutes). Then your browser opens the tool. The tool uses a small **synthetic** sample database until you do step 3.
-3. Get the real statewide data:
+3. Get the real statewide data. The easiest way: in the validator
+   sidebar, click **Download and build the NYS data**. Keep the page open
+   while it downloads the CSV (about 1.6 GB) and builds the database
+   (several minutes). Then click **Download and add NYC PAD**. The
+   buttons show only while the data is missing. To do it by hand:
    1. Go to the NYS GIS Resource Hub, NYS Address Points page:
       https://gis.ny.gov/streets-addresses
       (About the data: https://gis.ny.gov/streets-addresses-faqs)
@@ -522,7 +526,11 @@ Geosupport uses. It needs no installer. With PAD, the tool:
   Brooklyn), so a ZIP change is always REVIEW.
 - Adds the BBL (tax lot) and BIN (building number) to NYC rows.
 
-To add PAD:
+To add PAD from the validator page: in the sidebar, under "NYC PAD",
+click **Download and add NYC PAD**. The sidebar also has links to the
+PAD download page and the PAD zip file.
+
+To add PAD by hand:
 
 1. Do the steps in "Setup" first.
 2. In a browser, go to NYC Planning's PAD download page
@@ -554,6 +562,8 @@ for NYC addresses.
 Geosupport needs an installer with admin rights, because it writes to
 Program Files and sets system environment variables (`GEOFILES`, `PATH`).
 On a locked computer, ask your IT department to install it.
+When Geosupport is not installed, the sidebar shows a link to its
+download page.
 
 ## For developers
 

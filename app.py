@@ -12,6 +12,7 @@ import pandas as pd
 import streamlit as st
 
 from validator import nyc_geosupport
+from validator import reference_data as refdata
 from validator.choices import CHOICES, GROUPS, apply_choice, highlight, problem_group
 from validator.pipeline import FIELDS, guess_mapping, validate
 from validator.statewide_duckdb import StatewideMatcher
@@ -44,16 +45,51 @@ def read_csv(f) -> pd.DataFrame:
     raise ValueError("Cannot read the file encoding")
 
 
+NYS_POINTS_LINKS = (f"Download: [NYS Address Points page]({refdata.NYS_POINTS_PAGE}) · "
+                    f"[CSV file, about 1.6 GB]({refdata.NYS_POINTS_CSV})")
+
+
+def get_data_button(label: str, key: str, job, db_in_use: str | None) -> None:
+    """A button that downloads and builds reference data, with a progress bar."""
+    if not st.button(label, key=key, use_container_width=True):
+        return
+    if db_in_use:
+        # Release the database file, so that the build can write to it.
+        get_matcher(db_in_use).con.close()
+        get_matcher.clear()
+    bar = st.progress(0.0, text="Starting... Keep this page open.")
+
+    def progress(text: str, frac: float | None) -> None:
+        bar.progress(min(frac, 1.0) if frac is not None else 0.0, text=text)
+
+    try:
+        msg = job(progress)
+    except Exception as e:  # show every failure in the page, not as a traceback
+        bar.empty()
+        st.error(str(e))
+        if db_in_use:
+            st.stop()  # the database is closed. The next click opens it again.
+        return
+    bar.empty()
+    st.success(msg)
+    time.sleep(1)
+    st.rerun()
+
+
 # ---------------------------------------------------------------- sidebar
 with st.sidebar:
     st.header("Reference data")
     db = DB_MAIN if DB_MAIN.exists() else (DB_SAMPLE if DB_SAMPLE.exists() else None)
     if db is None:
         st.error("No reference database. Run `scripts\\build_reference.py` first (see README).")
+        get_data_button("Download and build the NYS data", "get_nys", refdata.get_nys, None)
+        st.markdown(NYS_POINTS_LINKS)
         st.stop()
     matcher = get_matcher(str(db))
     if db == DB_SAMPLE:
         st.warning("Using the SYNTHETIC SAMPLE database. Build the real NYS file for real results.")
+        get_data_button("Download and build the NYS data", "get_nys", refdata.get_nys, None)
+        st.markdown(NYS_POINTS_LINKS)
     st.caption(f"File: `{db.name}`")
     st.caption(f"Source: {matcher.meta.get('source_file', '?')}")
     st.caption(f"Built: {matcher.meta.get('built_at', '?')}")
@@ -72,6 +108,10 @@ with st.sidebar:
     else:
         st.caption("Not loaded. Drag bobaadr.txt onto \"Add NYC PAD.bat\" to add NYC "
                    "street aliases, BBL, and BIN.")
+        if db == DB_MAIN:
+            get_data_button("Download and add NYC PAD", "get_pad", refdata.get_pad, str(db))
+        st.markdown(f"Download: [NYC PAD page]({refdata.NYC_PAD_PAGE}) · "
+                    f"[PAD zip file]({refdata.NYC_PAD_ZIP})")
 
     st.header("NYC Geosupport")
     nyc, nyc_msg = get_nyc()
@@ -81,6 +121,9 @@ with st.sidebar:
         st.caption(f"Release: {nyc.release or 'unknown'}")
     else:
         st.caption("Not installed. NYC rows use the NYS address points. This is OK.")
+        st.markdown(f"Download: [Geosupport Desktop Edition]({refdata.NYC_GEOSUPPORT_PAGE}) "
+                    "(64-bit). The installer needs admin rights, so the validator "
+                    "cannot install it for you.")
         with st.expander("Details"):
             st.code(nyc_msg)
 
