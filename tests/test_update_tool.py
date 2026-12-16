@@ -38,9 +38,9 @@ def old(tmp_path):
     (root / "data").mkdir()
     (root / ".venv").mkdir()
     (root / "app.py").write_text("old app")
-    (root / "validator" / "core.py").write_text("new core")
+    (root / "validator" / "core.py").write_bytes(b"new core")
     (root / "validator" / "removed.py").write_text("old file")
-    (root / "requirements.txt").write_text("duckdb\n")
+    (root / "requirements.txt").write_bytes(b"duckdb\n")  # no CRLF on Windows
     (root / "data" / "ny_addresses.duckdb").write_bytes(b"MY DATA")
     (root / "data" / "README.txt").write_text("mine")
     return root
