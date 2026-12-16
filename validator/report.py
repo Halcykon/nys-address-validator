@@ -175,6 +175,9 @@ def _readme(ws, s: dict, csv_name: str, data_sheets: list[str], made: str,
                  (O.CHECK, "Check it first. Pick the right address in the orange column."),
                  (O.NO, "Do not mail it. The address is wrong or missing.")]:
         ws.append([None, _c(ws, k, bold=True, fill=DECISION_FILL[k]), _c(ws, v)])
+    ws.append([None, None, _c(ws, "The tool checks that the address exists in the official New York "
+                                  "address lists. It does not check USPS delivery, missing apartment "
+                                  "numbers, or moves.", italic=True, color=INK_2, wrap=True)])
     blank()
     head("Column colors")
     for name, _ in groups:
