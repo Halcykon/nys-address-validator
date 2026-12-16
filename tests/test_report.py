@@ -122,3 +122,10 @@ def test_python_counts_match_the_excel_wildcards():
                    "ZIP added: 12207; city 'X' -> 'Y'"])
     assert list(_xl_match(s, ["*street '*", "<>*alias*"])) == [True, False, False, False]
     assert list(_xl_match(s, ["*ZIP ????? -> *"])) == [False, False, True, False]
+
+
+def test_po_box_and_out_of_state_need_a_check():
+    df = pd.DataFrame({"status": ["PO_BOX", "OUT_OF_STATE"], "reason": ["", ""]})
+    out = O.build_output(df)
+    assert list(out[O.DECISION]) == [O.CHECK, O.CHECK]
+    assert list(out[O.WHAT_COL]) == ["PO Box (not checked)", "Another state (not checked)"]

@@ -30,6 +30,8 @@ WHAT = {
     "KEPT": ("Kept as entered by you", OK),
     "REVIEW": ("Needs your choice (pick in column val_pick_a_match)", CHECK),
     "HOUSE_NOT_FOUND": ("Street found, house number not found", CHECK),
+    "PO_BOX": ("PO Box (not checked)", CHECK),
+    "OUT_OF_STATE": ("Another state (not checked)", CHECK),
     "NO_SUCH_STREET": ("Street not found in this city or ZIP", NO),
     "INCOMPLETE": ("Address incomplete", NO),
     "NOT_FOUND": ("Address not found", NO),

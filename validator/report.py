@@ -54,6 +54,7 @@ DECISION_BAR = {"1 OK TO MAIL": "0AAC23", "2 CHECK BEFORE MAILING": "FBB315",
 
 # Statuses, in the order of the Dashboard.
 STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "KEPT", "REJECTED", "HOUSE_NOT_FOUND",
+                "PO_BOX", "OUT_OF_STATE",
                 "NO_SUCH_STREET", "INCOMPLETE", "NOT_FOUND", "EMPTY"]
 
 # Kinds of change in the reason text of a FIXED row, as Excel COUNTIFS
@@ -75,6 +76,8 @@ REVIEW_COL = "review_problem"  # internal name; on the Data sheet: val_problem_t
 NOT_FIXED_WORDS = [
     ("REVIEW", "A person must pick the right address"),
     ("HOUSE_NOT_FOUND", "Street found, but not this house number"),
+    ("PO_BOX", "PO Box (not checked)"),
+    ("OUT_OF_STATE", "Another state (not checked)"),
     ("NO_SUCH_STREET", "Street not found in this town or ZIP code"),
     ("INCOMPLETE", "Part of the address is missing"),
     ("NOT_FOUND", "Address not found"),
