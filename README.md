@@ -116,6 +116,26 @@ give the names yourself, for example:
 Update the data each quarter: do step 3 again. Then do step 5 again,
 because step 3 makes a new database file.
 
+### Update the tool (no Git necessary)
+
+Double-click **Update Validator.bat**. It downloads the newest version from
+GitHub and copies the new program files over the old ones. It does not change
+the `data` folder (your databases) or the `.venv` folder (your packages). If
+`requirements.txt` changed, it installs the packages again. Admin rights and
+Git are not necessary.
+
+- Close the validator first (close its black window). The update stops if
+  the validator is open.
+- If your folder came from an older "Download ZIP" and does not have
+  **Update Validator.bat**, download only that file from GitHub (open the
+  file on GitHub, then click **Download raw file**) into the folder, and
+  double-click it. It gets the rest of the update program by itself.
+- If the download fails on your network, download
+  https://github.com/Halcykon/nys-address-validator/archive/refs/heads/main.zip
+  in your browser and drag the ZIP file onto **Update Validator.bat**.
+- The update does not delete files. A file that the new version does not
+  use any more stays in the folder and does no harm.
+
 ### If you see "No module named duckdb"
 
 The packages are not in the `.venv` folder. A `pip install` that you type
