@@ -55,3 +55,14 @@ def test_street_display_adds_ordinals():
     }
     for raw, want in cases.items():
         assert street_display(raw) == want, raw
+
+
+def test_ordinal_before_house_number_is_dropped():
+    # "30th 400 E 30th" was read as house "30TH400" (and then as house 30).
+    from validator.normalize import from_parts, parse_full
+    for raw in ("30th 400 E 30th", "30th 400 E 30th St, New York, NY 10016"):
+        a = parse_full(raw)
+        assert (a.house, a.street_key) == ("400", "E 30 ST" if "St" in raw else "E 30"), raw
+    assert from_parts(street="30th 400 E 30th St").house == "400"
+    assert from_parts(house="30th 400", street="E 30th St").house == "400"
+    assert parse_full("37-15 82nd St").house == "37-15"

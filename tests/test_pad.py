@@ -171,3 +171,11 @@ def test_pad_street_shows_ordinal(matcher):
     assert o.source == "NYC PAD"
     assert "44TH STREET" in o.std_street
     assert o.std_address.startswith("510 WEST 44TH STREET, ")
+
+
+def test_glued_house_number_is_not_read_as_another_house(matcher):
+    # house_sort("510TH44") is 510, but this is not a real house number.
+    o = one(matcher, "44TH510", "W 44th St", "New York", "10036")
+    assert o.status not in ("VALID", "FIXED")
+    o = validate(pd.DataFrame([{"f": "44th 510 W 44th St, New York NY 10036"}]), {"full": "f"}, matcher).iloc[0]
+    assert (o.status, o.std_house) == ("VALID", "510")

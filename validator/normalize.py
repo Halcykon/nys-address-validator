@@ -430,15 +430,31 @@ def unit_label(unit: str | None) -> str:
     return f"UNIT {u}"
 
 
+_LEAD_ORDINAL_RE = re.compile(r"^\d+(?:ST|ND|RD|TH)\s+(?=\d)")
+
+
+def _drop_ordinals(house: str) -> str:
+    """'30TH 400' -> '400': an ordinal ("30TH") is a street word, never part of a house number.
+
+    Some rows repeat the street before the number ("30th 400 E 30th St").
+    The parser then joins both words into one house number ("30TH400").
+    """
+    toks = house.split()
+    keep = [t for t in toks if not ORDINAL_RE.match(t.upper())]
+    return " ".join(keep) if keep and len(keep) < len(toks) else house
+
+
 def from_parts(house=None, street=None, unit=None, city=None, zip=None, state=None) -> Address:
     """Build an Address from split columns.
 
     When the house column is empty but the street column starts with a
     number, the number is moved to the house field.
     """
-    a = Address(house=_clean(house), city=_clean(city), zip=str(zip or "").strip(),
+    a = Address(house=_drop_ordinals(_clean(house)), city=_clean(city), zip=str(zip or "").strip(),
                 state=_clean(state), unit=_clean(unit))
     st, unit_from_street = split_unit(street or "")
+    if not a.house and _LEAD_ORDINAL_RE.match(st):
+        st = _LEAD_ORDINAL_RE.sub("", st, count=1)  # "30TH 400 E 30TH" -> "400 E 30TH"
     if unit_from_street and not a.unit:
         a.unit = unit_from_street
     if not a.house:
@@ -532,7 +548,7 @@ def parse_full(text: str | None) -> Address:
             if dest:
                 parts.setdefault(dest, []).append(value)
     a = from_parts(
-        house=" ".join(parts.get("house", [])).replace(" ", ""),
+        house=_drop_ordinals(" ".join(parts.get("house", []))).replace(" ", ""),
         street=" ".join(parts.get("street", [])),
         unit=" ".join(parts.get("unit", [])),
         city=" ".join(parts.get("city", [])),
