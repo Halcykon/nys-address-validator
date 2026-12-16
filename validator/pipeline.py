@@ -5,7 +5,7 @@ import re
 
 import pandas as pd
 
-from .classify import EMPTY, NOT_FOUND, Result, split_not_found
+from .classify import EMPTY, NOT_FOUND, OUT_OF_STATE, PO_BOX, Result, split_not_found
 from .normalize import Address, from_parts, parse_full, street_display, unit_label, zip_note
 from .router import borough_for
 from .statewide_duckdb import StatewideMatcher
@@ -106,6 +106,14 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
 
     todo = []
     for i, a in enumerate(addrs):
+        if a.out_of_state:
+            results[i] = Result(OUT_OF_STATE, 0, None, [], "",
+                                f"state {a.state}: the tool checks New York addresses only")
+            continue
+        if a.po_box:
+            results[i] = Result(PO_BOX, 0, None, [], "",
+                                "PO Box: the reference data has street addresses only, not checked")
+            continue
         if not (a.house or a.street):
             results[i] = Result(EMPTY, 0, None, [], "", "no address in this row")
             continue
