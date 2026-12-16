@@ -32,7 +32,7 @@ from .classify import (FIXED, HOLD_DIRECTION, HOLD_DIRECTION_CHOICE, HOLD_LETTER
 HELD_SCORE = 0.85
 _HELD_LOW = (HOLD_STREET_EXISTS, HOLD_OTHER_TOWN, HOLD_NO_CITY, HOLD_ZIP_HAS_STREET)
 from .normalize import (DIRECTIONS, SUFFIXES, UNIT_WEAK, Address, _unit_id, city_key, route_parts,
-                        same_spelling, street_base, street_canon, street_key, street_squash,
+                        same_spelling, street_base, street_canon, street_display, street_key, street_squash,
                         street_squash_long)
 from .nyc_pad import PadIndex
 from .router import borough_for
@@ -433,12 +433,12 @@ class StatewideMatcher:
                 if rsk == sk:
                     ch = []
                 elif via != rsk:
-                    ch = [f"street '{a.street}' -> alias '{via}' of '{rec[2]}'"]
+                    ch = [f"street '{a.street}' -> alias '{via}' of '{street_display(rec[2])}'"]
                 else:
-                    ch = [f"street '{a.street}' -> '{rec[2]}'"]
+                    ch = [f"street '{a.street}' -> '{street_display(rec[2])}'"]
                 hold = ""
                 if rsk in spellings:
-                    ch = [f"street '{a.street}' -> '{rec[2]}' {ANOTHER_SPELLING}"]
+                    ch = [f"street '{a.street}' -> '{street_display(rec[2])}' {ANOTHER_SPELLING}"]
                 elif rsk != sk and via != sk and not same_spelling(sk, via):
                     # The typed street is a real street here, and the house
                     # number is not on it. A similar street has the number.
@@ -465,7 +465,7 @@ class StatewideMatcher:
                                               [v, best_street, *params]):
                             ch = [f"house {h} -> {v}"]
                             if rec[1] != sk:
-                                ch.append(f"street '{a.street}' -> '{rec[2]}'")
+                                ch.append(f"street '{a.street}' -> '{street_display(rec[2])}'")
                             add(rec, top[0][0] * 0.9, ch, house_exact=False)
                     if variants:
                         break
@@ -479,7 +479,7 @@ class StatewideMatcher:
                 ph = ",".join("?" * len(alike))
                 for rec in self._rows(f"house = ? AND street_key IN ({ph}) AND (zip = ? OR city_key = ?)",
                                       [h, *alike, z, city_pool_key]):
-                    add(rec, SOUNDS_LIKE_SCORE, [f"street '{a.street}' -> '{rec[2]}' {SOUNDS_LIKE}"])
+                    add(rec, SOUNDS_LIKE_SCORE, [f"street '{a.street}' -> '{street_display(rec[2])}' {SOUNDS_LIKE}"])
 
         if city_pool_key != c and cands:
             for cd in cands:
@@ -569,6 +569,7 @@ class StatewideMatcher:
         pre = {m[0] for scorer, cut in ((JaroWinkler.normalized_similarity, 0.8), (fuzz.token_sort_ratio, 80))
                for m in process.extract(a.street_key, names, scorer=scorer, limit=25, score_cutoff=cut)}
         best_by_grp: dict[str, tuple[float, str]] = {}
+        heard: set[str] = set()  # names found by sound, not by spelling
         for name in pre:
             sc = _street_score(a.street_key, name)
             g = self.pad.group(boro, name)
@@ -580,6 +581,7 @@ class StatewideMatcher:
                 g = self.pad.group(boro, name)
                 if g and g != skip_grp and g not in best_by_grp:
                     best_by_grp[g] = (SOUNDS_LIKE_SCORE, name)
+                    heard.add(name)
         typed_exists = self.pad.group(boro, a.street_key) is not None
         cands = []
         for sc, name in sorted(best_by_grp.values(), reverse=True)[:8]:
@@ -589,8 +591,8 @@ class StatewideMatcher:
             c.score = sc
             # Same rules as for the NYS data: see fuzzy() and name_hold().
             c.hold = HOLD_STREET_EXISTS if typed_exists else name_hold(a.street_key, name, names)
-            c.changes.append(f"street '{a.street}' -> '{c.street}'"
-                             + (f" {SOUNDS_LIKE}" if sc == SOUNDS_LIKE_SCORE else ""))
+            c.changes.append(f"street '{a.street}' -> '{street_display(c.street)}'"
+                             + (f" {SOUNDS_LIKE}" if name in heard else ""))
             if a.zip_key and c.zip and a.zip_key != c.zip:
                 c.changes.append(f"ZIP {a.zip_key} -> {c.zip}")
                 c.score -= 0.02

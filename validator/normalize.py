@@ -113,6 +113,44 @@ def street_key(street: str | None) -> str:
     return " ".join(out)
 
 
+# Words that come before a route or road NUMBER, not a numbered street name
+# ("ROUTE 9", "COUNTY ROAD 5", "PIER 40"). A number after them gets no suffix.
+_NUMBER_NAME_WORDS = {"ROUTE", "RTE", "RT", "HIGHWAY", "HWY", "ROAD", "RD", "INTERSTATE", "I", "US", "SR",
+                      "CR", "STATE", "COUNTY", "CNTY", "PIER", "EXIT", "BOX", "LOT", "UNIT", "NO", "NUMBER"}
+_PLAIN_NUMBER_RE = re.compile(r"^\d+$")
+
+
+def ordinal(n: int) -> str:
+    """1 -> 1ST, 2 -> 2ND, 11 -> 11TH, 22 -> 22ND."""
+    if 10 <= n % 100 <= 13:
+        return f"{n}TH"
+    return f"{n}{ {1: 'ST', 2: 'ND', 3: 'RD'}.get(n % 10, 'TH')}"
+
+
+def street_display(street: str | None) -> str:
+    """Street name for people to read, with ordinal numbers ("9 AVENUE" -> "9TH AVENUE").
+
+    The reference data (NYC PAD most of all) keeps numbered streets without
+    the suffix. Only a number that a street type follows gets the suffix
+    ("W 42 ST", "BEACH 116 STREET"). Route numbers stay as they are
+    ("ROUTE 9", "COUNTY ROAD 5", "STATE HIGHWAY 25A").
+    """
+    if not street:
+        return street or ""
+    toks = str(street).split()
+    lower = any(ch.islower() for ch in str(street))  # "East 5 Street" -> "East 5th Street"
+    out = []
+    for i, tok in enumerate(toks):
+        nxt = toks[i + 1].upper() if i + 1 < len(toks) else ""
+        prev = toks[i - 1].upper() if i > 0 else ""
+        if _PLAIN_NUMBER_RE.match(tok) and nxt in SUFFIXES and prev not in _NUMBER_NAME_WORDS and int(tok) > 0:
+            word = ordinal(int(tok))
+            out.append(tok + word[-2:].lower() if lower else word)
+        else:
+            out.append(tok)
+    return " ".join(out)
+
+
 def street_base(key: str) -> str:
     """Street key without a final suffix (used to detect a missing suffix)."""
     toks = key.split()
@@ -392,15 +430,31 @@ def unit_label(unit: str | None) -> str:
     return f"UNIT {u}"
 
 
+_LEAD_ORDINAL_RE = re.compile(r"^\d+(?:ST|ND|RD|TH)\s+(?=\d)")
+
+
+def _drop_ordinals(house: str) -> str:
+    """'30TH 400' -> '400': an ordinal ("30TH") is a street word, never part of a house number.
+
+    Some rows repeat the street before the number ("30th 400 E 30th St").
+    The parser then joins both words into one house number ("30TH400").
+    """
+    toks = house.split()
+    keep = [t for t in toks if not ORDINAL_RE.match(t.upper())]
+    return " ".join(keep) if keep and len(keep) < len(toks) else house
+
+
 def from_parts(house=None, street=None, unit=None, city=None, zip=None, state=None) -> Address:
     """Build an Address from split columns.
 
     When the house column is empty but the street column starts with a
     number, the number is moved to the house field.
     """
-    a = Address(house=_clean(house), city=_clean(city), zip=str(zip or "").strip(),
+    a = Address(house=_drop_ordinals(_clean(house)), city=_clean(city), zip=str(zip or "").strip(),
                 state=_clean(state), unit=_clean(unit))
     st, unit_from_street = split_unit(street or "")
+    if not a.house and _LEAD_ORDINAL_RE.match(st):
+        st = _LEAD_ORDINAL_RE.sub("", st, count=1)  # "30TH 400 E 30TH" -> "400 E 30TH"
     if unit_from_street and not a.unit:
         a.unit = unit_from_street
     if not a.house:
@@ -494,13 +548,17 @@ def parse_full(text: str | None) -> Address:
             if dest:
                 parts.setdefault(dest, []).append(value)
     a = from_parts(
-        house=" ".join(parts.get("house", [])).replace(" ", ""),
+        house=_drop_ordinals(" ".join(parts.get("house", []))).replace(" ", ""),
         street=" ".join(parts.get("street", [])),
         unit=" ".join(parts.get("unit", [])),
         city=" ".join(parts.get("city", [])),
         zip=" ".join(parts.get("zip", [])),
         state=" ".join(parts.get("state", [])),
     )
+    # "1st 400 1st Ave": the parser took "1ST" as the house and "400" as street text.
+    m = re.match(r"^(\d+[A-Z]?)\s+(\S+\s+\S.*)$", a.street)
+    if ORDINAL_RE.match(a.house) and m:
+        a.house, a.street = m.group(1), m.group(2)
     # usaddress sometimes leaves a 5-digit ZIP inside the city text.
     if not a.zip:
         m = re.search(r"\b(\d{5})(?:-\d{4})?\s*$", raw)

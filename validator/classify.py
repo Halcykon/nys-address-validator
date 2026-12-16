@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .normalize import street_display
+
 VALID = "VALID"
 FIXED = "FIXED"
 REVIEW = "REVIEW"
@@ -75,7 +77,7 @@ class Candidate:
         return (self.house, self.street, self.zip)
 
     def line(self) -> str:
-        return f"{self.house} {self.street}, {self.city} NY {self.zip}".strip()
+        return f"{self.house} {street_display(self.street)}, {self.city} NY {self.zip}".strip()
 
 
 @dataclass
