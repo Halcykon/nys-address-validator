@@ -555,6 +555,10 @@ def parse_full(text: str | None) -> Address:
         zip=" ".join(parts.get("zip", [])),
         state=" ".join(parts.get("state", [])),
     )
+    # "1st 400 1st Ave": the parser took "1ST" as the house and "400" as street text.
+    m = re.match(r"^(\d+[A-Z]?)\s+(\S+\s+\S.*)$", a.street)
+    if ORDINAL_RE.match(a.house) and m:
+        a.house, a.street = m.group(1), m.group(2)
     # usaddress sometimes leaves a 5-digit ZIP inside the city text.
     if not a.zip:
         m = re.search(r"\b(\d{5})(?:-\d{4})?\s*$", raw)

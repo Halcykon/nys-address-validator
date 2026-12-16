@@ -66,3 +66,6 @@ def test_ordinal_before_house_number_is_dropped():
     assert from_parts(street="30th 400 E 30th St").house == "400"
     assert from_parts(house="30th 400", street="E 30th St").house == "400"
     assert parse_full("37-15 82nd St").house == "37-15"
+    a = parse_full("1st 400 1st Ave")
+    assert (a.house, a.street_key) == ("400", "1 AVE")
+    assert parse_full("1st Ave").house == ""
