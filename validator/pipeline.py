@@ -6,7 +6,7 @@ import re
 import pandas as pd
 
 from .classify import EMPTY, NOT_FOUND, Result, split_not_found
-from .normalize import Address, from_parts, parse_full, unit_label, zip_note
+from .normalize import Address, from_parts, parse_full, street_display, unit_label, zip_note
 from .router import borough_for
 from .statewide_duckdb import StatewideMatcher
 
@@ -78,7 +78,7 @@ def _cols(r: Result, a: Address, raw: str = "") -> dict:
         "confidence": r.confidence,
         "input_address": raw,
         "std_house": b.house if b else "",
-        "std_street": b.street if b else "",
+        "std_street": street_display(b.street) if b else "",
         "std_unit": unit,
         "std_city": b.city if b else "",
         "std_state": "NY" if b else "",

@@ -40,3 +40,18 @@ def test_router():
     assert borough_for(from_parts("1", "x", city="Astoria")) == 4
     assert borough_for(from_parts("1", "x", city="New York", zip="12207")) is None
     assert borough_for(from_parts("1", "x", city="Albany", zip="12207")) is None
+
+
+def test_street_display_adds_ordinals():
+    from validator.normalize import street_display
+    cases = {
+        "9 AVENUE": "9TH AVENUE", "WEST 42 STREET": "WEST 42ND STREET", "1 AVENUE": "1ST AVENUE",
+        "BEACH 116 STREET": "BEACH 116TH STREET", "E 23 ST": "E 23RD ST", "11 AVENUE": "11TH AVENUE",
+        "12 ST": "12TH ST", "113 ST": "113TH ST", "East 5 Street": "East 5th Street",
+        "8TH AVE": "8TH AVE", "BROADWAY": "BROADWAY", "AVENUE C": "AVENUE C",
+        # Route and road numbers are not ordinals.
+        "ROUTE 9": "ROUTE 9", "COUNTY ROAD 5": "COUNTY ROAD 5", "STATE ROUTE 9 HWY": "STATE ROUTE 9 HWY",
+        "STATE HIGHWAY 25A": "STATE HIGHWAY 25A", "PIER 40": "PIER 40",
+    }
+    for raw, want in cases.items():
+        assert street_display(raw) == want, raw

@@ -113,6 +113,44 @@ def street_key(street: str | None) -> str:
     return " ".join(out)
 
 
+# Words that come before a route or road NUMBER, not a numbered street name
+# ("ROUTE 9", "COUNTY ROAD 5", "PIER 40"). A number after them gets no suffix.
+_NUMBER_NAME_WORDS = {"ROUTE", "RTE", "RT", "HIGHWAY", "HWY", "ROAD", "RD", "INTERSTATE", "I", "US", "SR",
+                      "CR", "STATE", "COUNTY", "CNTY", "PIER", "EXIT", "BOX", "LOT", "UNIT", "NO", "NUMBER"}
+_PLAIN_NUMBER_RE = re.compile(r"^\d+$")
+
+
+def ordinal(n: int) -> str:
+    """1 -> 1ST, 2 -> 2ND, 11 -> 11TH, 22 -> 22ND."""
+    if 10 <= n % 100 <= 13:
+        return f"{n}TH"
+    return f"{n}{ {1: 'ST', 2: 'ND', 3: 'RD'}.get(n % 10, 'TH')}"
+
+
+def street_display(street: str | None) -> str:
+    """Street name for people to read, with ordinal numbers ("9 AVENUE" -> "9TH AVENUE").
+
+    The reference data (NYC PAD most of all) keeps numbered streets without
+    the suffix. Only a number that a street type follows gets the suffix
+    ("W 42 ST", "BEACH 116 STREET"). Route numbers stay as they are
+    ("ROUTE 9", "COUNTY ROAD 5", "STATE HIGHWAY 25A").
+    """
+    if not street:
+        return street or ""
+    toks = str(street).split()
+    lower = any(ch.islower() for ch in str(street))  # "East 5 Street" -> "East 5th Street"
+    out = []
+    for i, tok in enumerate(toks):
+        nxt = toks[i + 1].upper() if i + 1 < len(toks) else ""
+        prev = toks[i - 1].upper() if i > 0 else ""
+        if _PLAIN_NUMBER_RE.match(tok) and nxt in SUFFIXES and prev not in _NUMBER_NAME_WORDS and int(tok) > 0:
+            word = ordinal(int(tok))
+            out.append(tok + word[-2:].lower() if lower else word)
+        else:
+            out.append(tok)
+    return " ".join(out)
+
+
 def street_base(key: str) -> str:
     """Street key without a final suffix (used to detect a missing suffix)."""
     toks = key.split()
