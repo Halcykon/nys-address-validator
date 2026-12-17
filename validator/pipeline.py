@@ -108,7 +108,8 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
     for i, a in enumerate(addrs):
         if a.out_of_state:
             results[i] = Result(OUT_OF_STATE, 0, None, [], "",
-                                f"state {a.state}: the tool checks New York addresses only")
+                                f"out of state ({a.state}): still deliverable, mail as written; "
+                                "the tool checks New York addresses only")
             continue
         if a.po_box:
             results[i] = Result(PO_BOX, 0, None, [], "",

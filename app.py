@@ -182,8 +182,8 @@ HELP = {
     "EMPTY": "The row has no address.",
     "PO_BOX": "A PO Box. It can be a good mailing address, but the reference data has "
               "street addresses only, so the tool did not check it.",
-    "OUT_OF_STATE": "An address in another state. It can be a good mailing address, but the "
-                    "tool checks New York addresses only.",
+    "OUT_OF_STATE": "Out of state. Still deliverable: mail it as written. The tool checks "
+                    "New York addresses only, so it did not check or change it.",
 }
 row1 = ["VALID", "FIXED", "REVIEW"] + [s_ for s_ in ("KEPT", "REJECTED") if counts.get(s_, 0)]
 row2 = ["HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "EMPTY"] + [

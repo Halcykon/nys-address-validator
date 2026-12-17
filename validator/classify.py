@@ -19,7 +19,7 @@ REJECTED = "REJECTED"                # the user rejected all matches
 # Addresses that the reference data cannot check. They can be good mailing
 # addresses, so they are not NOT_FOUND.
 PO_BOX = "PO_BOX"                    # a PO Box (the reference data has street addresses only)
-OUT_OF_STATE = "OUT_OF_STATE"        # another state (the reference data is New York only)
+OUT_OF_STATE = "OUT_OF_STATE"        # another state: still deliverable, mailed as written (not checked)
 
 REASON_INCOMPLETE = ("no street name", "no house number", "no ZIP or city")
 REASON_NO_STREET = ("no similar street in this ZIP/city", "ZIP and city not found in reference data")

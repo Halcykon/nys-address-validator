@@ -100,6 +100,7 @@ def test_pipeline_statuses(matcher):
     assert list(out["status"]) == list(rows.values())
     assert out["reason"].iloc[3].startswith("PO Box")
     assert out["std_address"].iloc[3] == ""
+    assert out["reason"].iloc[4].startswith("out of state (CA): still deliverable")
 
 
 def test_pipeline_decimal_house(matcher):

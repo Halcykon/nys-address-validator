@@ -14,9 +14,10 @@ A local tool that checks New York State addresses in CSV files.
     ZIP or city. This is most likely a bad address.
   - **INCOMPLETE**: no house number, no street, or no ZIP and no city.
 - Two kinds of rows are not checked, because the reference data does not
-  have them. They can be good mailing addresses:
-  - **PO_BOX**: a PO Box ("PO BOX 12").
+  have them:
   - **OUT_OF_STATE**: an address in another state ("..., HOBOKEN NJ 07030").
+    It is still deliverable: mail it as written.
+  - **PO_BOX**: a PO Box ("PO BOX 12"). It can be a good mailing address.
 
 The tool cannot say if an address gets mail. Only USPS can say that. The
 NYS data has no PO boxes, and it does not have all new buildings.
@@ -406,7 +407,8 @@ data. Work on them is in progress.
   it automatically. The street in your file can be a real street in a
   different town.
 - PO boxes ("PO BOX 12") have the status PO_BOX, and addresses in another
-  state have the status OUT_OF_STATE. The tool does not check them. Rural
+  state have the status OUT_OF_STATE (still deliverable, mailed as written).
+  The tool does not check them. Rural
   routes ("RR 2 BOX 5") have the status INCOMPLETE.
 - A fraction in the house number ("123 1/2 MAIN ST") and a house number
   without a space ("123MAIN ST") are not read correctly from the street column.
