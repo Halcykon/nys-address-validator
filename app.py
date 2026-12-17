@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import io
+import json
 import time
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from validator.choices import CHOICES, GROUPS, RISKY_GROUPS, apply_choice, highl
 from validator.pipeline import FIELDS, guess_mapping, validate
 from validator.runtools import (Job, JobBoard, Settings, check_folder, fmt_duration, output_name,
                                 remember_mapping, remembered_mapping, save_csv)
+from validator import output as out_cols
+from validator.report import build_report, output_table
 from validator.statewide_duckdb import StatewideMatcher
 
 ROOT = Path(__file__).parent
@@ -72,6 +75,27 @@ def read_csv(f) -> pd.DataFrame:
         except UnicodeDecodeError:
             continue
     raise ValueError("Cannot read the file encoding")
+
+
+OUTPUT_CHOICES = ROOT / "data" / "output_columns.json"
+
+
+def load_output_choices() -> dict:
+    """Saved output-column choices, by the column names of the input file."""
+    try:
+        return json.loads(OUTPUT_CHOICES.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_output_choice(key: str, choice: dict) -> None:
+    data = load_output_choices()
+    data[key] = choice
+    try:
+        OUTPUT_CHOICES.parent.mkdir(exist_ok=True)
+        OUTPUT_CHOICES.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    except OSError:
+        pass  # a read-only folder: the choice is kept for this session only
 
 
 # ---------------------------------------------------------------- sidebar
@@ -158,6 +182,7 @@ def load_job(job: Job) -> None:
     st.session_state.pop("xlsx", None)
     st.session_state.pop("csv", None)
     st.session_state.undo = []
+    st.session_state.in_cols = getattr(job, "in_cols", [])
     st.session_state.save_path = SAVES / f"{getattr(job, 'fingerprint', job.id)}.csv"
     st.session_state.resume = (review_store.load(st.session_state.save_path)
                                if st.session_state.save_path.exists() else None)
@@ -281,6 +306,7 @@ if frames:
 
         new_job = Job(total, list(work_frames))
         new_job.save_folder = folder_
+        new_job.in_cols = list(dict.fromkeys(c for d in work_frames.values() for c in d.columns))
         new_job.fingerprint = review_store.fingerprint(
             {f.name: f.getvalue() for f in files if f.name in work_frames},
             {",".join(k): v for k, v in mappings.items()})
@@ -688,6 +714,39 @@ with tab_all:
 
 # Download.
 st.subheader("4. Download")
+in_cols = [c for c in st.session_state.get("in_cols", []) if c in res.columns]
+layout_key = "|".join(sorted(map(str, in_cols)))
+saved = load_output_choices().get(layout_key, {})
+pick = lambda cols: [c for c in cols if c in in_cols]  # noqa: E731
+with st.expander("Columns of the output file", expanded=not saved):
+    st.caption("Your selection is saved for files with the same columns. Columns that you do "
+               "not select move to the end of the file with the prefix src_ (from the source file).")
+    o1, o2 = st.columns(2)
+    none = "(none)"
+    id_guess = saved.get("id") or out_cols.guess_column(in_cols, out_cols.ID_HINT)
+    id_col = o1.selectbox("ID column from your file (the join key), if it has one", [none] + in_cols,
+                          index=([none] + in_cols).index(id_guess) if id_guess in in_cols else 0,
+                          help="The file checks it for empty and repeated IDs.")
+    name_guess = saved.get("name") or out_cols.guess_column(in_cols, out_cols.NAME_HINT)
+    name_col = o2.selectbox("Person name column, if your file has one (to find duplicates)", [none] + in_cols,
+                            index=([none] + in_cols).index(name_guess) if name_guess in in_cols else 0)
+    id_col = None if id_col == none else id_col
+    name_col = None if name_col == none else name_col
+    default_first = pick(saved.get("first", [c for c in (id_col, name_col) if c]))
+    first = st.multiselect("Show first, after the mailing decision (in this order)", in_cols,
+                           default=default_first)
+    near = st.multiselect("Show after the validator's columns (for example the source row)",
+                          [c for c in in_cols if c not in first],
+                          default=[c for c in pick(saved.get("near", [])) if c not in first])
+choice = {"id": id_col, "name": name_col, "first": first, "near": near}
+if choice != saved and in_cols:
+    save_output_choice(layout_key, choice)
+if choice != st.session_state.get("out_choice"):
+    st.session_state.out_choice = choice
+    st.session_state.pop("xlsx", None)
+    st.session_state.pop("csv", None)
+opts = dict(id_col=id_col, name_col=name_col, first=first, near=near)
+
 if save_folder:
     name_ = st.session_state.get("save_name") or output_name(st.session_state.get("run_names", []))
     s1, s2 = st.columns([1, 3])
@@ -695,7 +754,7 @@ if save_folder:
                  "in the sidebar. It replaces the file of this run if it is there."):
         with st.spinner("Saving ..."):
             try:
-                st.session_state.save_msg = ("ok", f"Saved to `{save_csv(res, save_folder, name_)}`")
+                st.session_state.save_msg = ("ok", f"Saved to `{save_csv(output_table(res, **opts), save_folder, name_)}`")
                 st.session_state.save_name = name_
             except OSError as e:
                 st.session_state.save_msg = ("err", f"Could not save: {e}")
@@ -706,37 +765,31 @@ c1, c2 = st.columns(2)
 
 
 def make_csv() -> bytes:
-    return res.to_csv(index=False).encode("utf-8-sig")
+    return output_table(res, **opts).to_csv(index=False).encode("utf-8-sig")
 
 
 def make_xlsx() -> bytes:
-    xbuf = io.BytesIO()
-    with pd.ExcelWriter(xbuf, engine="openpyxl") as xw:
-        res.to_excel(xw, index=False, sheet_name="All")
-        for s_ in ["REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE"]:
-            part = res[res.status == s_]
-            if len(part):
-                part.to_excel(xw, index=False, sheet_name=s_)
-    return xbuf.getvalue()
+    ref = f"{matcher.meta.get('source_file', '?')} ({matcher.meta.get('built_at', '?')})"
+    if matcher.pad:
+        ref += f" + NYC PAD {matcher.meta.get('pad_file', '')}"
+    return build_report(res, run_seconds=st.session_state.get("secs"), reference=ref, **opts)
 
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 if HAS_KEYS:
-    # The file is made when you click, with all choices up to that moment
-    # (the review panel does not redraw this part of the page).
     c1.download_button("Download CSV", make_csv, "validated_addresses.csv", "text/csv")
-    c2.download_button("Download Excel", make_xlsx, "validated_addresses.xlsx", XLSX_MIME,
+    c2.download_button("Download Excel report", make_xlsx, "validated_addresses.xlsx", XLSX_MIME,
                        help="Big files take some time to make.")
+    c2.caption("Sheet 1 tells how to read the file. Sheet 2 is the dashboard. Sheet 3 has the data.")
 else:
-    if "csv" not in st.session_state:  # big files: make the CSV once, not on each click
+    if "csv" not in st.session_state:
         st.session_state.csv = make_csv()
     c1.download_button("Download CSV", st.session_state.csv, "validated_addresses.csv", "text/csv")
-    # Excel takes long for big files, so make it only when asked.
     if "xlsx" not in st.session_state:
-        if c2.button("Prepare Excel file"):
-            with st.spinner("Making the Excel file ..."):
+        if c2.button("Prepare Excel report (README, Dashboard, Data)"):
+            with st.spinner(f"Making the Excel report for {len(res):,} rows ..."):
                 st.session_state.xlsx = make_xlsx()
             st.rerun()
     else:
-        c2.download_button("Download Excel", st.session_state.xlsx, "validated_addresses.xlsx",
-                           XLSX_MIME)
+        c2.download_button("Download Excel report", st.session_state.xlsx, "validated_addresses.xlsx", XLSX_MIME)
+        c2.caption("Sheet 1 tells how to read the file. Sheet 2 is the dashboard. Sheet 3 has the data.")
