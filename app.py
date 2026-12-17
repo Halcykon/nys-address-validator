@@ -28,7 +28,8 @@ DB_MAIN = ROOT / "data" / "ny_addresses.duckdb"
 DB_SAMPLE = ROOT / "data" / "sample.duckdb"
 SAVES = ROOT / "data" / "review_saves"  # saved REVIEW choices, one file per input
 SETTINGS = Settings(ROOT / "data" / "settings.json")
-STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "EMPTY"]
+STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE",
+                "PO_BOX", "OUT_OF_STATE", "EMPTY"]
 
 st.set_page_config(page_title="NY Address Validator", page_icon="📍", layout="wide")
 
@@ -337,10 +338,14 @@ HELP = {
                       "Most likely a bad address.",
     "INCOMPLETE": "No house number, no street, or no ZIP and no city.",
     "EMPTY": "The row has no address.",
+    "PO_BOX": "A PO Box. It can be a good mailing address, but the reference data has "
+              "street addresses only, so the tool did not check it.",
+    "OUT_OF_STATE": "Out of state. Still deliverable: mail it as written. The tool checks "
+                    "New York addresses only, so it did not check or change it.",
 }
 row1 = ["VALID", "FIXED", "REVIEW"] + [s_ for s_ in ("KEPT", "REJECTED") if counts.get(s_, 0)]
-row2 = ["HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "EMPTY"] + (
-    ["NOT_FOUND"] if counts.get("NOT_FOUND", 0) else [])
+row2 = ["HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "EMPTY"] + [
+    s_ for s_ in ("PO_BOX", "OUT_OF_STATE", "NOT_FOUND") if counts.get(s_, 0)]
 for row_ in (row1, row2):
     for c, s_ in zip(st.columns(max(len(row1), len(row2))), row_):
         c.metric(s_.replace("_", " "), f"{counts.get(s_, 0):,}", help=HELP.get(s_))

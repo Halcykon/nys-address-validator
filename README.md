@@ -13,6 +13,11 @@ A local tool that checks New York State addresses in CSV files.
   - **NO_SUCH_STREET**: no street with that name, or a similar name, in that
     ZIP or city. This is most likely a bad address.
   - **INCOMPLETE**: no house number, no street, or no ZIP and no city.
+- Two kinds of rows are not checked, because the reference data does not
+  have them:
+  - **OUT_OF_STATE**: an address in another state ("..., HOBOKEN NJ 07030").
+    It is still deliverable: mail it as written.
+  - **PO_BOX**: a PO Box ("PO BOX 12"). It can be a good mailing address.
 
 The tool cannot say if an address gets mail. Only USPS can say that. The
 NYS data has no PO boxes, and it does not have all new buildings.
@@ -186,7 +191,7 @@ The tool keeps all your columns and adds these columns:
 
 | Column | Meaning |
 |---|---|
-| `status` | VALID, FIXED, REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, INCOMPLETE, or EMPTY. After your choices also KEPT or REJECTED |
+| `status` | VALID, FIXED, REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, INCOMPLETE, PO_BOX, OUT_OF_STATE, or EMPTY. After your choices also KEPT or REJECTED |
 | `input_address` | Your address on one line, as it is in your file |
 | `confidence` | 0 to 1 |
 | `std_house`, `std_street`, `std_unit`, `std_city`, `std_state`, `std_zip` | The standardized (corrected) address parts |
@@ -417,8 +422,10 @@ data. Work on them is in progress.
   with a similar name is ("HILL LN" and "HILLTOP LN"), the tool can change
   it automatically. The street in your file can be a real street in a
   different town.
-- PO boxes and rural routes ("PO BOX 12", "RR 2 BOX 5") have the status
-  INCOMPLETE. The tool cannot check them with the NYS data.
+- PO boxes ("PO BOX 12") have the status PO_BOX, and addresses in another
+  state have the status OUT_OF_STATE (still deliverable, mailed as written).
+  The tool does not check them. Rural
+  routes ("RR 2 BOX 5") have the status INCOMPLETE.
 - A fraction in the house number ("123 1/2 MAIN ST") and a house number
   without a space ("123MAIN ST") are not read correctly from the street column.
 

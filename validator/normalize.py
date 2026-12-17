@@ -324,6 +324,8 @@ def zip_key(z: str | None) -> str:
         return ""
     if len(s) == 9:
         s = s[:5]
+    elif len(s) == 6 and s[0] == "0":
+        s = s[1:]  # "012207": an extra zero in front
     if 3 <= len(s) < 5:
         s = s.zfill(5)  # Excel dropped the leading zero (06390 Fishers Island)
     return s[:5] if len(s) >= 5 else ""
@@ -352,6 +354,12 @@ class Address:
     zip: str = ""
     state: str = ""
     notes: list[str] = field(default_factory=list)
+    po_box: bool = False   # a PO Box, not a street address
+
+    @property
+    def out_of_state(self) -> bool:
+        """True if the state is another US state ('NJ', 'NEW JERSEY'). Empty or NY: False."""
+        return _clean(self.state) in OTHER_STATES
 
     @property
     def street_key(self) -> str:
@@ -444,14 +452,49 @@ def _drop_ordinals(house: str) -> str:
     return " ".join(keep) if keep and len(keep) < len(toks) else house
 
 
+def _no_float_zero(v) -> str:
+    """'7.0' -> '7': a number that a spreadsheet or export wrote as a decimal.
+
+    Without this, cleaning removes the dot and '7.0' becomes house 70.
+    """
+    t = "" if v is None else str(v).strip()
+    m = re.fullmatch(r"(\d+)\.0+", t)
+    return m.group(1) if m else t
+
+
+# "PO BOX 12", "P O BOX 12", "POB 12", "POST OFFICE BOX 12", "BOX 12" (after _clean()).
+PO_BOX_RE = re.compile(r"^(P ?O ?B(OX)?|POST OFFICE BOX|BOX)\s*#?\s*\d")
+
+# States and territories other than New York (USPS codes and names), after _clean().
+OTHER_STATES = {
+    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA",
+    "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM",
+    "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV",
+    "WI", "WY", "PR", "VI", "GU", "AS", "MP", "AA", "AE", "AP",
+    "ALABAMA", "ALASKA", "ARIZONA", "ARKANSAS", "CALIFORNIA", "COLORADO", "CONNECTICUT", "DELAWARE",
+    "DISTRICT OF COLUMBIA", "FLORIDA", "GEORGIA", "HAWAII", "IDAHO", "ILLINOIS", "INDIANA", "IOWA",
+    "KANSAS", "KENTUCKY", "LOUISIANA", "MAINE", "MARYLAND", "MASSACHUSETTS", "MICHIGAN", "MINNESOTA",
+    "MISSISSIPPI", "MISSOURI", "MONTANA", "NEBRASKA", "NEVADA", "NEW HAMPSHIRE", "NEW JERSEY",
+    "NEW MEXICO", "NORTH CAROLINA", "NORTH DAKOTA", "OHIO", "OKLAHOMA", "OREGON", "PENNSYLVANIA",
+    "RHODE ISLAND", "SOUTH CAROLINA", "SOUTH DAKOTA", "TENNESSEE", "TEXAS", "UTAH", "VERMONT",
+    "VIRGINIA", "WASHINGTON", "WEST VIRGINIA", "WISCONSIN", "WYOMING", "PUERTO RICO",
+}
+_STATE_CODES = sorted((x for x in OTHER_STATES if len(x) == 2), key=len)
+_STATE_NAMES = sorted((x for x in OTHER_STATES if len(x) > 2), key=len, reverse=True)
+# A state at the end of a text: a code (only together with a ZIP, see _parse_commas) or a name.
+_TAIL_OTHER_CODE_RE = re.compile(r"(?:^|\s)(" + "|".join(_STATE_CODES) + r")$", re.IGNORECASE)
+_TAIL_OTHER_NAME_RE = re.compile(r"(" + "|".join(_STATE_NAMES) + r")", re.IGNORECASE)
+
+
 def from_parts(house=None, street=None, unit=None, city=None, zip=None, state=None) -> Address:
     """Build an Address from split columns.
 
     When the house column is empty but the street column starts with a
     number, the number is moved to the house field.
     """
-    a = Address(house=_drop_ordinals(_clean(house)), city=_clean(city), zip=str(zip or "").strip(),
-                state=_clean(state), unit=_clean(unit))
+    a = Address(house=_drop_ordinals(_clean(_no_float_zero(house))), city=_clean(city),
+                zip=str(zip or "").strip(), state=_clean(state), unit=_clean(unit))
+    a.po_box = bool(PO_BOX_RE.match(_clean(street))) or bool(PO_BOX_RE.match(_clean(house)))
     st, unit_from_street = split_unit(street or "")
     if not a.house and _LEAD_ORDINAL_RE.match(st):
         st = _LEAD_ORDINAL_RE.sub("", st, count=1)  # "30TH 400 E 30TH" -> "400 E 30TH"
@@ -476,7 +519,12 @@ _US_MAP = {
 }
 
 
-_TAIL_ZIP_RE = re.compile(r"(?:^|\s)([0-9OIlS]{5})(?:-\d{4})?$")
+_TAIL_ZIP_RE = re.compile(r"(?:^|\s)([0-9OIlS]{5})(?:\s*-\s*\d{4}|\s+\d{4}|\s*-)?$")
+# A ZIP with too few or too many digits, only directly after the state ("ALBANY NY 1220").
+_TAIL_SHORT_ZIP_RE = re.compile(r"(?<=\s)(?:NY|N\.Y\.|NEW YORK)\s+(\d{3,4}|0\d{5})$", re.IGNORECASE)
+# A country after the ZIP ("NY 12207 USA", "NY 12207, United States").
+_TAIL_COUNTRY_RE = re.compile(r"(?<=\d)[\s,]+(USA|U\.S\.A\.?|US|U\.S\.|UNITED STATES(?: OF AMERICA)?)\.?\s*$",
+                              re.IGNORECASE)
 _TAIL_STATE_RE = re.compile(r"(?:^|\s)(NY|N\.Y\.|NEW YORK(?: STATE)?)$", re.IGNORECASE)
 
 
@@ -500,10 +548,32 @@ def _parse_commas(raw: str) -> Address | None:
         parts.pop()
     zip_, state = "", False
     m = _TAIL_ZIP_RE.search(parts[-1])
+    short = None if m else _TAIL_SHORT_ZIP_RE.search(parts[-1])
     if m and sum(ch.isdigit() for ch in m.group(1)) >= 3:
         zip_, parts[-1] = m.group(1), parts[-1][: m.start()].strip()
         if not parts[-1]:
             parts.pop()  # the ZIP was a part by itself
+    elif short:
+        # "ALBANY NY 1220": a ZIP with a digit missing. Keep the state, take the ZIP.
+        zip_, parts[-1] = short.group(1), parts[-1][: short.start(1)].strip()
+    other = ""
+    if len(parts) >= 2:
+        # Another state: a name as a part by itself (", NEW JERSEY"), or a code with
+        # a ZIP ("NJ 07030"). A name at the end of a city is a city ("PORT WASHINGTON").
+        m = (_TAIL_OTHER_NAME_RE.fullmatch(parts[-1]) if len(parts) > 2 else None) or (
+            _TAIL_OTHER_CODE_RE.search(parts[-1]) if zip_ else None)
+        if m and not _TAIL_STATE_RE.search(parts[-1]):
+            other, rest = m.group(1).upper(), parts[-1][: m.start()].strip()
+            if rest:
+                parts[-1] = rest
+            elif len(parts) > 2:
+                parts.pop()
+            else:
+                other = ""
+    if other:
+        city = parts[-1]
+        a = from_parts(street=" ".join(parts[:-1]), city=city, zip=zip_, state=other)
+        return a if a.house and a.street else None
     if len(parts) >= 2:
         m = _TAIL_STATE_RE.search(parts[-1])
         if m:
@@ -532,6 +602,12 @@ def parse_full(text: str | None) -> Address:
     raw = str(text or "").strip()
     if not raw or raw.upper() in {"NAN", "NONE"}:
         return Address()
+    raw = _TAIL_COUNTRY_RE.sub("", raw)
+    if PO_BOX_RE.match(_clean(raw)):
+        # A PO Box: the reference data has street addresses only. Keep the city and ZIP.
+        a = parse_full(re.sub(r"^[^,]*", "1 BOX", raw, count=1)) if "," in raw else Address()
+        return Address(street=_clean(raw.split(",")[0]), city=a.city, zip=a.zip, state=a.state,
+                       po_box=True)
     by_commas = _parse_commas(raw)
     if by_commas is not None:
         return by_commas
