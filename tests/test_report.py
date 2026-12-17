@@ -124,8 +124,11 @@ def test_python_counts_match_the_excel_wildcards():
     assert list(_xl_match(s, ["*ZIP ????? -> *"])) == [False, False, True, False]
 
 
-def test_po_box_and_out_of_state_need_a_check():
-    df = pd.DataFrame({"status": ["PO_BOX", "OUT_OF_STATE"], "reason": ["", ""]})
+def test_po_box_needs_a_check_and_out_of_state_is_mailed_as_written():
+    df = pd.DataFrame({"status": ["PO_BOX", "OUT_OF_STATE"], "reason": ["", ""],
+                       "input_address": ["PO Box 5, Albany NY 12201", "1 Main St, Boston MA 02108"]})
     out = O.build_output(df)
-    assert list(out[O.DECISION]) == [O.CHECK, O.CHECK]
-    assert list(out[O.WHAT_COL]) == ["PO Box (not checked)", "Another state (not checked)"]
+    assert list(out[O.DECISION]) == [O.CHECK, O.OK]
+    assert out[O.WHAT_COL][1].startswith("Out of state")
+    assert list(out[O.CORRECTED]) == ["", "1 MAIN ST, BOSTON MA 02108"]
+    assert out["val_street_line"][1] == "" and out["val_state"][1] == ""

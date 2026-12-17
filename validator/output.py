@@ -31,7 +31,7 @@ WHAT = {
     "REVIEW": ("Needs your choice (pick in column val_pick_a_match)", CHECK),
     "HOUSE_NOT_FOUND": ("Street found, house number not found", CHECK),
     "PO_BOX": ("PO Box (not checked)", CHECK),
-    "OUT_OF_STATE": ("Another state (not checked)", CHECK),
+    "OUT_OF_STATE": ("Out of state (still deliverable, mail as written)", OK),
     "NO_SUCH_STREET": ("Street not found in this city or ZIP", NO),
     "INCOMPLETE": ("Address incomplete", NO),
     "NOT_FOUND": ("Address not found", NO),
@@ -170,7 +170,8 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
     what = code.map(lambda s: WHAT.get(s, (s.replace("_", " ").capitalize(), NO)))
     decision = what.str[1]
     ok = decision.eq(OK)
-    kept = status.eq("KEPT")
+    # Kept and out-of-state rows: mail as written (no match in the NY data).
+    kept = status.isin(["KEPT", "OUT_OF_STATE"])
     has_match = ok & ~kept
 
     out = pd.DataFrame(index=idx)

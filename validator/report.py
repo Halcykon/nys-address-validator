@@ -77,7 +77,6 @@ NOT_FIXED_WORDS = [
     ("REVIEW", "A person must pick the right address"),
     ("HOUSE_NOT_FOUND", "Street found, but not this house number"),
     ("PO_BOX", "PO Box (not checked)"),
-    ("OUT_OF_STATE", "Another state (not checked)"),
     ("NO_SUCH_STREET", "Street not found in this town or ZIP code"),
     ("INCOMPLETE", "Part of the address is missing"),
     ("NOT_FOUND", "Address not found"),
@@ -171,7 +170,7 @@ def _readme(ws, s: dict, csv_name: str, data_sheets: list[str], made: str,
     ws.append([None, _link(ws, f"#'{data_sheets[0]}'!A1", "Data"), _c(ws, "All rows.")])
     blank()
     head("What to do with each row")
-    for k, v in [(O.OK, "Mail it to the corrected address."),
+    for k, v in [(O.OK, "Mail it to the corrected address. Out-of-state addresses: mail as written."),
                  (O.CHECK, "Check it first. Pick the right address in the orange column."),
                  (O.NO, "Do not mail it. The address is wrong or missing.")]:
         ws.append([None, _c(ws, k, bold=True, fill=DECISION_FILL[k]), _c(ws, v)])
