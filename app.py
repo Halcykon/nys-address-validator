@@ -16,7 +16,7 @@ import streamlit as st
 from validator import nyc_geosupport
 from validator import review_store
 from validator.choices import CHOICES, GROUPS, RISKY_GROUPS, apply_choice, highlight, problem_group
-from validator.pipeline import FIELDS, guess_mapping, validate
+from validator.pipeline import FIELDS, city_problem, guess_mapping, map_warning, validate
 from validator.runtools import (Job, JobBoard, Settings, check_folder, fmt_duration, output_name,
                                 remember_mapping, remembered_mapping, save_csv)
 from validator import output as out_cols
@@ -267,6 +267,11 @@ def mapping_problems(df: pd.DataFrame, m: dict) -> list[str]:
             out.append(f"The **ZIP** column `{m['zip']}` does not look like ZIP codes "
                        f"(for example: \"{v.iloc[0]}\"). If it has city, state and ZIP together, "
                        "select it as **City, state and ZIP (one column)**.")
+    if m.get("city") and not m.get("csz") and city_problem(vals(m["city"])):
+        v = vals(m["city"])
+        out.append(f"The **City / town** column `{m['city']}` also holds a state or ZIP code "
+                   f"(for example: \"{v.iloc[0]}\"). Select it as "
+                   "**City, state and ZIP (one column)** instead.")
     if m.get("full") and (m.get("street") or m.get("house")):
         out.append("You selected a **Full address** column and also a **Street** or **House number** "
                    "column. The tool uses the Full address column only. Select one of them.")
@@ -372,6 +377,9 @@ if "result" not in st.session_state:
 
 res: pd.DataFrame = st.session_state.result
 st.caption(f"Done in {fmt_duration(st.session_state.secs)}")
+warn = map_warning(res)
+if warn:
+    st.error(warn, icon="⚠️")
 msg = st.session_state.get("save_msg")
 if msg:
     (st.success if msg[0] == "ok" else st.error)(msg[1])
@@ -759,7 +767,8 @@ def confirm_bulk(name: str, idx: list, choice: str) -> None:
 
 def bulk(name: str, rows: pd.DataFrame, choice: str) -> None:
     # Always ask for risky groups; for other groups, ask from CONFIRM_FROM rows.
-    if HAS_KEYS and (len(rows) >= CONFIRM_FROM or (choice == "Match 1" and name in RISKY_GROUPS)):
+    # Not tied to HAS_KEYS: the window works on every Streamlit that runs this app.
+    if len(rows) >= CONFIRM_FROM or (choice == "Match 1" and name in RISKY_GROUPS):
         confirm_bulk(name, list(rows.index), choice)
     else:
         changed(choose(rows.index, choice))
