@@ -134,8 +134,8 @@ Start Validator.bat also installs the packages again when one of them is missing
 
 1. Double-click **Start Validator.bat**.
 2. Drag one or more CSV files into the drop zone.
-3. Check the column selections. The tool guesses them from the header names.
-4. Click **Validate**.
+3. Check the column selections. The tool guesses them from the header names. When a new file has the same column names as an earlier file, the tool uses the columns that you selected for that file.
+4. Click **Validate**. The page shows the rows done, the speed (rows per second), and the time left. The run continues if you close the browser tab. To see it again, open http://localhost:8501. Do not close the black Validator window.
 5. Make a choice for the REVIEW rows in one of the three tabs:
    - **Review one by one**: your address is next to Match 1-3. Click a choice, or press its key. Each choice saves the row and opens the next row that needs a choice.
      - Keys: **1**, **2**, **3** = Match 1-3 · **4** = keep as entered · **5** = reject · **←** = back · **→** = skip · **Ctrl+Z** = undo the last choice (also for bulk choices).
@@ -148,6 +148,15 @@ Start Validator.bat also installs the packages again when one of them is missing
    - **Bulk choices**: the REVIEW rows are in groups of the same problem. Accept Match 1 for a whole group, keep a whole group as entered, or click **Review these**.
    - **All rows (table)**: select a value in the **✏️ Your choice** column, then click **Save my choices**.
 6. Click **Download CSV**, or **Prepare Excel file** and then **Download Excel**. The Excel file has separate sheets for REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, and INCOMPLETE rows.
+
+### Save the results to a folder automatically
+
+1. In the sidebar, under **Save results**, paste a folder path, for example `\\server\share\addresses` or `H:\Documents\results`. To get the path, click the address bar in File Explorer and copy it.
+2. Turn on **Save the results to this folder after each run**.
+3. When a run ends, the tool writes `<input file>_validated_<date>_<time>.csv` to that folder. You do not have to click Download.
+4. After you make REVIEW choices, click **💾 Save to my folder**. The tool replaces the file of this run with a file that has your choices.
+
+The tool keeps the folder, the on/off setting, and the column selections in `data\settings.json`. Updates do not change the `data` folder.
 
 ## Best input format
 
