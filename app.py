@@ -21,6 +21,7 @@ from validator.runtools import (Job, JobBoard, Settings, check_folder, fmt_durat
                                 remember_mapping, remembered_mapping, save_csv)
 from validator import output as out_cols
 from validator.report import build_report, output_table
+from validator.output import WHAT, OK, CHECK, NO
 from validator.statewide_duckdb import StatewideMatcher
 
 ROOT = Path(__file__).parent
@@ -160,15 +161,16 @@ with st.sidebar:
 
 # ---------------------------------------------------------------- main
 st.title("📍 NY Address Validator")
-st.write("Drop CSV files. The tool marks each address as **VALID**, **FIXED**, "
-         "**REVIEW** (you choose), **HOUSE_NOT_FOUND**, **NO_SUCH_STREET**, or **INCOMPLETE**. "
-         "All work stays on this computer.")
+st.write("Drop CSV files. The tool checks each address and tells you: **OK to mail**, "
+         "**Check before mailing** (for example, you must pick the correct match), or "
+         "**Do not mail**. All work stays on this computer.")
 
 def load_job(job: Job) -> None:
     """Put a finished run on the page (once per browser tab)."""
     st.session_state.loaded_job = job.id
     job.picked_up = True
-    res = job.result
+    # Each browser tab gets its own copy: choices in one tab do not change another tab.
+    res = job.result.copy()
     st.session_state.result = res
     st.session_state.secs = job.elapsed
     st.session_state.run_names = job.names
@@ -199,18 +201,32 @@ def run_status() -> None:
         st.rerun(scope="app")
     st.progress(min(job.done / max(job.total, 1), 1.0),
                 text=f"{job.current} · {job.text()}" if job.current else job.text())
+    if job.stop_requested:
+        st.caption("Stopping ...")
+    elif st.button("Stop the run", icon=":material/stop_circle:",
+                   help="Stops the run. No results are kept. Your files stay selected."):
+        job.stop_requested = True
+        st.rerun(scope="fragment")
     st.caption("The run goes on even if you close this tab. Open http://localhost:8501 "
                "again to see it. Do not close the black Validator window."
                + (" The results are saved to your folder when the run ends." if job.save_folder else ""))
 
 
 job = board.job
-if job is not None and job.running:
+running = job is not None and job.running
+# The file box is always on the page (also during a run), so it keeps your files.
+files = st.file_uploader("CSV files", type=["csv", "txt"], accept_multiple_files=True,
+                         disabled=running)
+if running:
     st.subheader("Run in progress")
     run_status()
     st.stop()
 if job is not None and not job.running and st.session_state.get("loaded_job") != job.id:
-    if job.error:
+    if job.stopped:
+        if st.session_state.get("started_job") == job.id:
+            st.info("You stopped the run. Click **Validate** to start it again.")
+            st.session_state.loaded_job = job.id
+    elif job.error:
         if st.session_state.get("started_job") == job.id:
             st.error(f"The run stopped with an error: {job.error}")
             st.session_state.loaded_job = job.id
@@ -224,7 +240,6 @@ if job is not None and not job.running and st.session_state.get("loaded_job") !=
             load_job(job)
             st.rerun()
 
-files = st.file_uploader("CSV files", type=["csv", "txt"], accept_multiple_files=True)
 if not files and "result" not in st.session_state:
     st.info("Tip: split columns (house number, street, unit, city, ZIP) give the best results. "
             "One full-address column also works.")
@@ -237,6 +252,31 @@ for f in files or []:
     except Exception as e:
         st.error(f"{f.name}: {e}")
 
+def mapping_problems(df: pd.DataFrame, m: dict) -> list[str]:
+    """Plain warnings when a selected column does not look like what it should hold."""
+    out = []
+    sample = df.head(300)
+
+    def vals(col):
+        v = sample[col].astype(str).str.strip() if col in sample else pd.Series(dtype=str)
+        return v[v != ""]
+
+    if m.get("zip"):
+        v = vals(m["zip"])
+        if len(v) and not v.str.fullmatch(r"\d{5}(-?\d{4})?|\d{9}").mean() >= 0.8:
+            out.append(f"The **ZIP** column `{m['zip']}` does not look like ZIP codes "
+                       f"(for example: \"{v.iloc[0]}\"). If it has city, state and ZIP together, "
+                       "select it as **City, state and ZIP (one column)**.")
+    if m.get("full") and (m.get("street") or m.get("house")):
+        out.append("You selected a **Full address** column and also a **Street** or **House number** "
+                   "column. The tool uses the Full address column only. Select one of them.")
+    if m.get("unit") is None and any(str(c).lower().replace(" ", "").endswith(("address2", "addr2"))
+                                     for c in df.columns):
+        out.append("Your file has an *Address 2* column, but no **Apt / unit** column is selected. "
+                   "Apartment numbers will not be in the results.")
+    return out
+
+
 if frames:
     # Column mapping per distinct header layout.
     st.subheader("1. Check the columns")
@@ -246,7 +286,8 @@ if frames:
 
     mappings: dict[tuple, dict] = {}
     labels = {"full": "Full address (one column)", "house": "House number", "street": "Street",
-              "unit": "Apt / unit", "city": "City / town", "zip": "ZIP", "state": "State"}
+              "unit": "Apt / unit", "city": "City / town", "zip": "ZIP", "state": "State",
+              "csz": "City, state and ZIP (one column)"}
     for cols, names in layouts.items():
         with st.expander(f"Columns for: {', '.join(names)}", expanded=True):
             saved = remembered_mapping(SETTINGS, cols)
@@ -256,13 +297,16 @@ if frames:
                            "column names. Change them if they are wrong.")
             opts = ["(none)"] + list(cols)
             m = {}
-            grid = st.columns(len(FIELDS))
+            half = (len(FIELDS) + 1) // 2  # two rows, so the column names are not cut off
+            grid = st.columns(half) + st.columns(half)
             for g, fld in zip(grid, FIELDS):
                 default = opts.index(guess[fld]) if guess.get(fld) in opts else 0
                 v = g.selectbox(labels[fld], opts, index=default, key=f"{hash(cols)}-{fld}")
                 m[fld] = None if v == "(none)" else v
             if not (m["full"] or m["street"]):
                 st.warning("Select a Street column or a Full address column.")
+            for problem in mapping_problems(frames[names[0]], m):
+                st.warning(problem, icon="⚠️")
             mappings[cols] = m
             st.dataframe(frames[names[0]].head(3), use_container_width=True, hide_index=True)
 
@@ -289,12 +333,18 @@ if frames:
                 job.current = name
 
                 def prog(p, base=base, n=len(df)):
+                    job.check_stop()
                     job.done = min(base + int(p * n), job.total)
 
-                o = validate(df, work_maps[name], matcher, nyc_, progress=prog)
+                def phase(text, name=name):
+                    job.check_stop()
+                    job.current = f"{name} · {text}" if len(work_frames) > 1 else text
+
+                o = validate(df, work_maps[name], matcher, nyc_, progress=prog, phase=phase)
                 o.insert(0, "source_file", name)
                 outs.append(o)
                 job.done = base + len(df)
+            job.current = "Putting the results together"
             res = pd.concat(outs, ignore_index=True)
             res.insert(1, "choose", "")
             if folder_:
@@ -327,28 +377,65 @@ if msg:
     (st.success if msg[0] == "ok" else st.error)(msg[1])
 
 # Summary cards.
-counts = res.status.value_counts()
 HELP = {
     "VALID": "The address is in the reference data as it is.",
-    "FIXED": "The tool corrected the address. The reason column tells what changed.",
+    "FIXED": "The address is corrected, by the tool or by your choice. The reason column tells what changed.",
+    "KEPT": "You chose to keep the address as entered.",
     "REVIEW": "Possible matches, but you must choose.",
     "HOUSE_NOT_FOUND": "The street exists, but this house number is not in the data. "
                        "It can be real (for example, a new building).",
-    "NO_SUCH_STREET": "No street with this name, or a similar name, in this ZIP or city. "
-                      "Most likely a bad address.",
-    "INCOMPLETE": "No house number, no street, or no ZIP and no city.",
-    "EMPTY": "The row has no address.",
     "PO_BOX": "A PO Box. It can be a good mailing address, but the reference data has "
               "street addresses only, so the tool did not check it.",
     "OUT_OF_STATE": "Out of state. Still deliverable: mail it as written. The tool checks "
                     "New York addresses only, so it did not check or change it.",
+    "NO_SUCH_STREET": "No street with this name, or a similar name, in this ZIP or city. "
+                      "Most likely a bad address.",
+    "INCOMPLETE": "No house number, no street, or no ZIP and no city.",
+    "EMPTY": "The row has no address.",
+    "REJECTED": "You chose: none of the matches is correct.",
 }
-row1 = ["VALID", "FIXED", "REVIEW"] + [s_ for s_ in ("KEPT", "REJECTED") if counts.get(s_, 0)]
-row2 = ["HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE", "EMPTY"] + [
-    s_ for s_ in ("PO_BOX", "OUT_OF_STATE", "NOT_FOUND") if counts.get(s_, 0)]
-for row_ in (row1, row2):
-    for c, s_ in zip(st.columns(max(len(row1), len(row2))), row_):
-        c.metric(s_.replace("_", " "), f"{counts.get(s_, 0):,}", help=HELP.get(s_))
+# The same words as in the output file (column val_what_happened).
+SHORT = {"VALID": "Correct as entered", "FIXED": "Corrected", "KEPT": "Kept by you",
+         "REVIEW": "Needs your choice", "HOUSE_NOT_FOUND": "House number not found",
+         "PO_BOX": "PO Box", "OUT_OF_STATE": "Out of state", "NO_SUCH_STREET": "Street not found",
+         "INCOMPLETE": "Incomplete", "EMPTY": "No address", "REJECTED": "Rejected by you",
+         "NOT_FOUND": "Not found"}
+DECISION_HELP = {
+    OK: "The address is correct, corrected, kept by you, or out of state.",
+    CHECK: "A person must check these first: rows that need your choice, house numbers that "
+           "are not in the data, and PO Boxes.",
+    NO: "Bad, incomplete or empty addresses, and rows you rejected.",
+}
+
+
+def decision_of(status: str) -> str:
+    return WHAT.get(status, ("", CHECK))[1]
+
+
+@st.fragment(run_every="2s")
+def summary() -> None:
+    """The counts. They update by themselves after each pick (the review panel
+    redraws only itself, to be fast)."""
+    r = st.session_state.result
+    counts = r.status.value_counts()
+    dec = r.status.map(decision_of).value_counts()
+    cols = st.columns(3)
+    for c, d in zip(cols, DECISIONS_SHOWN):
+        c.metric(DECISION_NAME[d], f"{dec.get(d, 0):,}", help=DECISION_HELP[d], border=True)
+    with st.expander("Details: why each row has its result"):
+        for d in DECISIONS_SHOWN:
+            codes = [c_ for c_ in SHORT if decision_of(c_) == d
+                     and (c_ != "NOT_FOUND" or counts.get(c_, 0))]
+            st.caption(DECISION_NAME[d])
+            for c, s_ in zip(st.columns(5), codes):
+                c.metric(SHORT[s_], f"{counts.get(s_, 0):,}", help=HELP.get(s_))
+    n = int(counts.get("REVIEW", 0))
+    st.write(f"**{n:,} {'row needs' if n == 1 else 'rows need'} your choice.** "
+             "Pick a fix one row at a time, or apply one choice to a group of rows.")
+
+
+DECISIONS_SHOWN = [OK, CHECK, NO]
+DECISION_NAME = {OK: "OK to mail", CHECK: "Check before mailing", NO: "Do not mail"}
 
 # Friendly names for the result columns (the downloaded file keeps the
 # short names, so other tools can read it).
@@ -367,7 +454,8 @@ LABELS = {
 }
 
 
-def changed(n: int, msg: str = "Saved {n:,} choice(s).") -> None:
+def changed(n: int, msg: str = "") -> None:
+    msg = msg or ("Saved 1 choice." if n == 1 else "Saved {n:,} choices.")
     st.session_state.result = res
     st.session_state.pop("xlsx", None)
     st.session_state.pop("csv", None)
@@ -394,6 +482,7 @@ def choose(idx, choice: str) -> int:
 
 
 st.subheader("3. Check the results")
+summary()
 
 # Choices saved from an earlier run on the same files: offer to continue.
 saved = st.session_state.get("resume")
@@ -401,7 +490,8 @@ if saved is not None and len(saved):
     with st.container(border=True):
         when = time.strftime("%Y-%m-%d %H:%M",
                              time.localtime(st.session_state.save_path.stat().st_mtime))
-        st.markdown(f"**You made {len(saved):,} choices on these same files before** (last on {when}).")
+        st.markdown(f"**You made {len(saved):,} {'choice' if len(saved) == 1 else 'choices'} on these "
+                    f"same files before** (last on {when}).")
         st.caption("Only for these exact files and columns. A Match is used only if it is still "
                    "the same address.")
         r1, r2, _ = st.columns([1.3, 1, 3])
@@ -424,8 +514,6 @@ if saved is not None and len(saved):
             st.rerun()
 
 pending = res[res.status == "REVIEW"]
-st.write(f"**{len(pending):,} rows need your choice (REVIEW).** "
-         "Pick a fix one row at a time, or apply one choice to a group of rows.")
 @st.dialog("Keyboard shortcuts")
 def show_keys() -> None:
     st.markdown("""
@@ -464,8 +552,11 @@ st.markdown("""<style>
     padding: 0 .3rem; opacity: .8; }
 </style>""", unsafe_allow_html=True)
 undo_slot = st.container(key="kb-undo")
+TAB_ONE, TAB_BULK, TAB_ALL = "👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"
+if HAS_KEYS and st.session_state.get("goto_tab"):  # a button asked to open another tab
+    st.session_state.view_tab = st.session_state.pop("goto_tab")
 tab_one, tab_bulk, tab_all = st.tabs(
-    ["👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"],
+    [TAB_ONE, TAB_BULK, TAB_ALL],
     **({"key": "view_tab", "on_change": "rerun"} if HAS_KEYS else {}))
 # Keys work only when the review tab is open: Streamlit also renders the hidden tabs.
 keys_on = HAS_KEYS and bool(getattr(tab_one, "open", False))
@@ -475,7 +566,7 @@ def undo_last() -> None:
     step = st.session_state.undo.pop()
     n = review_store.put_back(res, step["snap"])
     st.session_state.review_pos = step["pos"]
-    changed(n, "Undid the last choice ({n:,} rows).")
+    changed(n, "Undid the last choice (1 row)." if n == 1 else "Undid the last choice ({n:,} rows).")
 
 
 def undo_button(where, active: bool, key: str) -> bool:
@@ -495,6 +586,15 @@ if HAS_KEYS:
         show_keys()
     # Streamlit shortcuts do not take punctuation keys, so ? (and $) open the window here.
     st.html("""<script>
+    if (!window.__nysTabBlur) {
+      window.__nysTabBlur = true;
+      // After a mouse click on a tab, take the focus away from the tab. Otherwise the arrow
+      // keys move between tabs (browser behavior) and do not go to the next or previous row.
+      document.addEventListener("click", (e) => {
+        const tab = e.target.closest && e.target.closest('[role="tab"]');
+        if (tab && e.detail > 0) setTimeout(() => tab.blur(), 0);
+      }, true);
+    }
     if (!window.__nysKeyHelp) {
       window.__nysKeyHelp = true;
       document.addEventListener("keydown", (e) => {
@@ -541,35 +641,61 @@ def review_panel(keys_on: bool) -> None:
         done = int((res.loc[ids, "status"] != "REVIEW").sum())
         st.progress(done / len(ids), text=f"Row {pos + 1:,} of {len(ids):,} · {done:,} decided")
         if done == len(ids):
-            st.success("All rows in this list have a choice. Download the results below, "
-                       "or go back to change a choice.")
+            left_over = int((res.status == "REVIEW").sum())
+            if group_name and left_over:
+                d1, d2 = st.columns([3, 1], vertical_alignment="center")
+                d1.success(f"All rows in this group have a choice. **{left_over:,} other "
+                           f"{'row still needs' if left_over == 1 else 'rows still need'} a choice.**")
+                if d2.button(f"Go on with the other {left_over:,}", type="primary", width="stretch"):
+                    st.session_state.review_ids = list(res.index[res.status == "REVIEW"])
+                    st.session_state.review_pos = 0
+                    st.session_state.pop("review_name", None)
+                    st.rerun(scope="app")
+            elif left_over:
+                st.success(f"All rows in this list have a choice. {left_over:,} other rows need a "
+                           "choice: open them in the Bulk choices tab.")
+            else:
+                st.success("All rows have a choice. Download the results below, "
+                           "or go back to change a choice.")
         left, right = st.columns(2)
         with left:
             st.caption("Address as entered")
             st.markdown(f"### {row['input_address'] or '(empty)'}")
             group = problem_group(pd.Series([row["reason"]])).iloc[0]
             if row["status"] == "REVIEW" and group in RISKY_GROUPS:
-                st.warning(f"**Check with care: {group.lower()}.** {RISKY_GROUPS[group]}", icon="⚠️")
-            why = "Why REVIEW" if row["status"] == "REVIEW" else "Note"
+                st.warning(f"**{group}.** {RISKY_GROUPS[group]}", icon="⚠️")
+            why = "Why it needs your choice" if row["status"] == "REVIEW" else "Note"
             st.caption(f"{why}: {row['reason']}")
             saved = row["choose"] if row["status"] != "REVIEW" else ""
-            st.caption(f"File: {row.get('source_file', '')} · status now: **{row['status']}**"
+            st.caption(f"File: {row.get('source_file', '')} · result now: "
+                       f"**{SHORT.get(row['status'], row['status'])}**"
                        + (f" · your choice: **{saved}**" if saved else ""))
         with right:
             st.caption("Click the correct address" + (" or press its number key" if keys_on else "")
                        + ". **Bold** words differ from your input.")
             # The key for each choice is always the same: 1-3 Match, 4 Keep, 5 Reject.
             buttons = []
+            n_opts = sum(1 for k in (1, 2, 3) if row.get(f"option_{k}", ""))
             for k in (1, 2, 3):
                 line = row.get(f"option_{k}", "")
                 if line:
                     buttons.append((f"Match {k}", f"Match {k}: {highlight(line, row['input_address'])}", str(k)))
+
+            missing = [str(k) for k in (2, 3) if not row.get(f"option_{k}", "")]
+            if keys_on and missing and n_opts:
+                # Tell why keys 2 or 3 do nothing on this row.
+                buttons.append((None, f"No Match {' or '.join(missing)} for this row "
+                                      f"(key {' and '.join(missing)} not used)", "x"))
             buttons += [("Keep as entered", "Keep my address as entered", "4"),
                         ("Reject", "None of these: mark REJECTED", "5")]
             pick = None
             box = st.container(key="kb-choices")
             for choice, label, key in buttons:
                 is_saved = choice == saved
+                if choice is None:
+                    key_button(box, label, None, key=f"pick-{idx}-{key}", disabled=True,
+                               type="tertiary", width="stretch")
+                    continue
                 if key_button(box, label, key if keys_on else None, key=f"pick-{idx}-{key}",
                               type="primary" if is_saved else "secondary",
                               icon=":material/check_circle:" if is_saved else None, icon_position="right",
@@ -608,17 +734,20 @@ with tab_one:
 CONFIRM_FROM = 25  # ask before a bulk choice changes this many rows or more
 
 
-@st.dialog("Apply to many rows?")
+@st.dialog("Apply to many rows?", width="large")
 def confirm_bulk(name: str, idx: list, choice: str) -> None:
     rows = res.loc[idx]
     what = "use Match 1 for" if choice == "Match 1" else "keep as entered"
     st.markdown(f"This will **{what} all {len(rows):,} rows** in the group **{name}**.")
     if name in RISKY_GROUPS:
-        st.warning(f"**Check with care.** {RISKY_GROUPS[name]}", icon="⚠️")
-    ex = rows.head(5)
-    st.caption("First rows:")
-    st.dataframe(pd.DataFrame({"Address as entered": ex["input_address"],
-                               "Match 1": ex["option_1"]}), hide_index=True, width="stretch")
+        st.warning(RISKY_GROUPS[name], icon="⚠️")
+    ex = rows.head(8)
+    st.caption(f"The first {len(ex)} of {len(rows):,} rows:")
+    cols = {"Address as entered": ex["input_address"]}
+    if choice == "Match 1":
+        cols["Match 1 (the new address)"] = ex["option_1"]
+    st.dataframe(pd.DataFrame(cols), hide_index=True, width="stretch",
+                 column_config={k: st.column_config.TextColumn(k, width="large") for k in cols})
     st.caption("You can undo this with **Undo** or **Ctrl+Z**.")
     d1, d2 = st.columns(2)
     if d1.button(f"Yes, apply to {len(rows):,} rows", type="primary", width="stretch"):
@@ -629,7 +758,8 @@ def confirm_bulk(name: str, idx: list, choice: str) -> None:
 
 
 def bulk(name: str, rows: pd.DataFrame, choice: str) -> None:
-    if len(rows) >= CONFIRM_FROM and HAS_KEYS:
+    # Always ask for risky groups; for other groups, ask from CONFIRM_FROM rows.
+    if HAS_KEYS and (len(rows) >= CONFIRM_FROM or (choice == "Match 1" and name in RISKY_GROUPS)):
         confirm_bulk(name, list(rows.index), choice)
     else:
         changed(choose(rows.index, choice))
@@ -646,7 +776,7 @@ with tab_bulk:
     else:
         if st.session_state.get("review_name"):
             st.success(f"**{st.session_state.review_name}** are ready in the **👉 Review one by one** tab.")
-        st.caption("The REVIEW rows are in groups of the same kind of problem. "
+        st.caption("The rows that need your choice are in groups of the same kind of problem. "
                    "For each group, accept the best match for all rows, keep all rows as entered, "
                    "or open the rows one by one.")
         with st.expander("Only part of the rows (optional)"):
@@ -668,16 +798,22 @@ with tab_bulk:
                 h1.caption(help_)
                 h2.metric("Rows", f"{len(rows):,}")
                 ex = rows.iloc[0]
-                st.markdown(f"Example: `{ex['input_address']}` → {highlight(ex['option_1'], ex['input_address'])}")
+                st.markdown(f"Example: {ex['input_address']} → {highlight(ex['option_1'], ex['input_address'])}")
+                risky = name in RISKY_GROUPS
+                if risky:
+                    st.caption("⚠️ Check these with care. We suggest **Review these** (one by one).")
                 k1, k2, k3, _ = st.columns([1.3, 1.2, 1, 2])
-                if k1.button(f"Accept Match 1 for all {len(rows):,}", key=f"acc-{gi}", type="primary"):
+                # For risky groups, the main (red) button is "Review these", not "Accept".
+                if k1.button(f"Accept Match 1 for all {len(rows):,}", key=f"acc-{gi}",
+                             type="secondary" if risky else "primary"):
                     bulk(name, rows, "Match 1")
                 if k2.button(f"Keep all {len(rows):,} as entered", key=f"keep-{gi}"):
                     bulk(name, rows, "Keep as entered")
-                if k3.button("Review these", key=f"rev-{gi}"):
+                if k3.button("Review these", key=f"rev-{gi}", type="primary" if risky else "secondary"):
                     st.session_state.review_ids = list(rows.index)
                     st.session_state.review_pos = 0
                     st.session_state.review_name = f"{name} ({len(rows):,} rows)"
+                    st.session_state.goto_tab = TAB_ONE  # open the review tab
                     st.rerun()
                 with st.expander("See the first rows of this group"):
                     st.dataframe(rows[["confidence", "input_address", "option_1", "reason"]].head(50),
@@ -687,35 +823,60 @@ with tab_bulk:
                                      "Confidence", min_value=0, max_value=1)})
 
 # ---- the full table, editable in the choice column.
+def save_table_edits() -> None:
+    """Save a choice the moment you pick it in the table (no Save button, so a filter
+    change cannot lose it)."""
+    r = st.session_state.result
+    ids = st.session_state.get("table_ids", [])
+    edits = st.session_state.get("editor", {}).get("edited_rows", {})
+    by_choice: dict[str, list] = {}
+    for pos, change in edits.items():
+        ch = (change or {}).get("choose")
+        if ch and int(pos) < len(ids) and ids[int(pos)] in r.index:
+            idx = ids[int(pos)]
+            if ch != (r.at[idx, "choose"] or ""):
+                by_choice.setdefault(ch, []).append(idx)
+    n = sum(choose(v, k) for k, v in by_choice.items())
+    if n:
+        changed(n)
+
+
 with tab_all:
-    show = st.multiselect("Show status", STATUS_ORDER + ["KEPT", "REJECTED", "NOT_FOUND"],
-                          default=["FIXED", "REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET"])
+    # The same list every time (a choice can add a result such as "Kept by you"), so the
+    # filter does not reset when a new result appears.
+    present = [c_ for c_ in SHORT if c_ != "NOT_FOUND" or c_ in set(res.status)]
+    show = st.multiselect(
+        "Show these results", present, default=[c_ for c_ in present if c_ != "VALID"],
+        key="table_filter",
+        format_func=lambda c_: SHORT[c_],  # no counts in the labels: a changed label resets the chip
+        help="By default, all rows are shown except the rows that are correct as entered.")
     view = res[res.status.isin(show)]
+    st.caption(f"{len(view):,} of {len(res):,} rows shown.")
+    st.session_state.table_ids = list(view.index)
     key_cols = ["choose", "status", "confidence", "input_address", "std_address", "reason",
                 "option_1", "option_2", "option_3", "source_file"]
     orig_cols = [c for c in res.columns if c not in key_cols and not c.startswith("std_")
                  and c not in ("county", "latitude", "longitude", "bbl", "bin", "source")]
-    st.info("Only the **✏️ Your choice** column can be changed: click a cell in it, pick a value, "
-            "and then click **Save my choices**. The other columns are read-only.")
-    edited = st.data_editor(
-        view[key_cols + orig_cols],
-        use_container_width=True,
+    st.caption("To choose in the table: click a cell in the **✏️ Your choice** column and pick a value. "
+               "The choice is saved at once. The other columns are read-only.")
+    table = view[key_cols + orig_cols].copy()
+    table["choose"] = table["choose"].fillna("").astype(str)
+    table["status"] = table["status"].map(lambda c_: SHORT.get(c_, c_))
+    st.data_editor(
+        table,
+        width="stretch",
         hide_index=True,
         disabled=[c for c in key_cols + orig_cols if c != "choose"],
         column_config={k: LABELS[k] for k in key_cols if k in LABELS} | {
             "choose": st.column_config.SelectboxColumn(
-                LABELS["choose"], help="For REVIEW rows: pick Match 1-3, Keep as entered, or Reject",
+                LABELS["choose"], help="Pick Match 1-3, Keep as entered, or Reject",
                 options=[""] + CHOICES, width="medium"),
+            "status": st.column_config.TextColumn("Result"),
             "confidence": st.column_config.ProgressColumn("Confidence", min_value=0, max_value=1),
         },
         key="editor",
+        on_change=save_table_edits,
     )
-    if st.button("Save my choices", type="primary"):
-        new = edited["choose"].fillna("")
-        diff = new[(new != "") & (new != res.loc[new.index, "choose"].fillna(""))]
-        n = sum(choose(diff.index[diff == ch], ch) for ch in CHOICES)
-        changed(n)
-        st.rerun()
 
 # Download.
 st.subheader("4. Download")

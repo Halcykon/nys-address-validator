@@ -100,13 +100,16 @@ def fmt_duration(secs: float) -> str:
     return f"{s} s"
 
 
-def progress_text(done: int, total: int, elapsed: float) -> str:
-    """'12,345 of 100,000 rows · 850 rows/s · about 1 min 41 s left'"""
+def progress_text(done: int, total: int, elapsed: float, recent_rate: float | None = None) -> str:
+    """'12,345 of 100,000 rows · 850 rows/s · about 1 min 41 s left'
+
+    recent_rate (rows/s over the last half minute) gives a better time left than
+    the average, because the speed changes during a run (NYC rows are slower)."""
     parts = [f"{done:,} of {total:,} rows"]
     if done > 0 and elapsed >= 1:
-        rate = done / elapsed
+        rate = recent_rate if recent_rate else done / elapsed
         parts.append(f"{rate:,.0f} rows/s")
-        if done < total:
+        if done < total and rate > 0:
             parts.append(f"about {fmt_duration((total - done) / rate)} left")
     elif done < total:
         parts.append("measuring the speed ...")
@@ -151,6 +154,10 @@ def save_csv(df, folder: str, name: str) -> Path:
 
 
 # ---------------------------------------------------------------- background run
+class Stopped(Exception):
+    """The user clicked Stop."""
+
+
 class Job:
     """One validation run in a background thread. The page reads its state;
     the run goes on if the browser tab is closed."""
@@ -169,6 +176,13 @@ class Job:
         self.save_error: str | None = None
         self.save_folder = ""
         self.picked_up = False
+        self.stop_requested = False
+        self.stopped = False
+
+    def check_stop(self) -> None:
+        """Call often in the work: raises Stopped after the user clicked Stop."""
+        if self.stop_requested:
+            raise Stopped()
 
     @property
     def running(self) -> bool:
@@ -179,7 +193,16 @@ class Job:
         return (self.finished or time.time()) - self.started
 
     def text(self) -> str:
-        return progress_text(self.done, self.total, self.elapsed)
+        now = time.time()
+        samples = self.__dict__.setdefault("_samples", [])
+        samples.append((now, self.done))
+        while len(samples) > 2 and now - samples[0][0] > 30:
+            samples.pop(0)
+        recent = None
+        (t0, d0) = samples[0]
+        if now - t0 >= 5 and self.done > d0:
+            recent = (self.done - d0) / (now - t0)
+        return progress_text(self.done, self.total, self.elapsed, recent)
 
 
 class JobBoard:
@@ -201,6 +224,8 @@ class JobBoard:
         def run():
             try:
                 job.result = work(job)
+            except Stopped:
+                job.stopped = True
             except Exception as e:  # shown on the page
                 job.error = f"{type(e).__name__}: {e}"
             finally:
