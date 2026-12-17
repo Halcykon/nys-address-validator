@@ -4,6 +4,7 @@ Start:  streamlit run app.py   (or double-click "Start Validator.bat")
 """
 from __future__ import annotations
 
+import inspect
 import io
 import time
 from pathlib import Path
@@ -215,7 +216,11 @@ st.subheader("3. Check the results")
 pending = res[res.status == "REVIEW"]
 st.write(f"**{len(pending):,} rows need your choice (REVIEW).** "
          "Pick a fix one row at a time, or apply one choice to a group of rows.")
-tab_one, tab_bulk, tab_all = st.tabs(["👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"])
+# The tabs need a fixed key. Without one, Streamlit shows the first tab again each
+# time a filter or another widget in a tab changes (Streamlit 1.55+ has the key).
+TAB_KEY = {"key": "view_tab"} if "key" in inspect.signature(st.tabs).parameters else {}
+tab_one, tab_bulk, tab_all = st.tabs(["👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"],
+                                     **TAB_KEY)
 
 # ---- one row at a time: the input and the matches side by side.
 with tab_one:
