@@ -187,6 +187,14 @@ Keep ZIP codes as text, so that Excel does not remove leading zeros.
 
 ## Output columns
 
+**Change the names and order.** In step 4, open *Columns of the output file:
+names and order*. Type a new position number to move a column, or type a new
+name. Untick *Show in the table* to hide a column in the app's table (it is
+still in the files). The app uses your names and order in the table, the CSV,
+and the Excel Data sheet, and remembers them for files with the same columns.
+*Reset* gives the standard names and order. In the *All rows (table)* tab,
+*Show all columns* also shows the columns from your source file.
+
 The tool keeps all your columns and adds these columns:
 
 | Column | Meaning |

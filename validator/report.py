@@ -414,7 +414,7 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter, id_col: str | None = No
                       "sheet, they change too.", color=INK_2, italic=True)])
 
 
-def _data_sheets(wb, data: pd.DataFrame, groups: dict[str, str]) -> list:
+def _data_sheets(wb, data: pd.DataFrame, groups: dict[str, str], headers: dict | None = None) -> list:
     per = EXCEL_MAX_ROWS - 1
     n_sheets = max(1, math.ceil(len(data) / per))
     cols = [str(c) for c in data.columns]
@@ -455,7 +455,7 @@ def _data_sheets(wb, data: pd.DataFrame, groups: dict[str, str]) -> list:
             ws.data_validations.append(dv)
         head = []
         for c in cols:
-            cell = WriteOnlyCell(ws, value=c)
+            cell = WriteOnlyCell(ws, value=(headers or {}).get(c, c))
             g = groups[c]
             cell.font = Font(bold=True, color=INK if g == O.SRC else "FFFFFF")
             cell.fill = PatternFill("solid", fgColor=O.GROUP_COLOR[g])
@@ -478,17 +478,21 @@ def _text(ws, v: str) -> WriteOnlyCell:
 
 def output_table(res: pd.DataFrame, *, id_col: str | None = None, name_col: str | None = None,
                  first: list[str] | None = None, near: list[str] | None = None,
-                 now: datetime | None = None) -> pd.DataFrame:
-    """The table of the CSV and the Data sheet (the same columns)."""
-    return O.build_output(res, id_col=id_col, name_col=name_col, first=first, near=near,
-                          run_date=(now or datetime.now()).strftime("%Y-%m-%d"))
+                 now: datetime | None = None, layout: list[dict] | None = None) -> pd.DataFrame:
+    """The table of the CSV and the Data sheet (the same columns).
+
+    layout: the user's column order and header names (output.apply_layout).
+    """
+    out = O.build_output(res, id_col=id_col, name_col=name_col, first=first, near=near,
+                         run_date=(now or datetime.now()).strftime("%Y-%m-%d"))
+    return O.apply_layout(out, layout)
 
 
 def build_report(res: pd.DataFrame, *, run_seconds: float | None = None,
                  reference: str = "", csv_name: str = "validated_addresses.csv",
                  id_col: str | None = None, name_col: str | None = None,
                  first: list[str] | None = None, near: list[str] | None = None,
-                 now: datetime | None = None) -> bytes:
+                 now: datetime | None = None, layout: list[dict] | None = None) -> bytes:
     """The Excel report as bytes (README, Dashboard, Data).
 
     res is the app's result table (internal column names). The other
@@ -509,7 +513,11 @@ def build_report(res: pd.DataFrame, *, run_seconds: float | None = None,
     note.append(f"made on {made}")
 
     data = output_table(res, id_col=id_col, name_col=name_col, first=first, near=near, now=now)
+    # The user's order. The formulas, colors and widths use the output names; only
+    # the header row of the Data sheet shows the user's names.
+    data = data[O.layout_order([str(c) for c in data.columns], layout)]
     cols = [str(c) for c in data.columns]
+    headers = O.layout_headers([d for d in layout or [] if d.get("col") in set(cols)])
     first_ok = [c for c in (first or []) if c in cols]
     near_ok = [c for c in (near or []) if c in cols]
     groups = O.column_groups(cols, first_ok, near_ok)
@@ -525,7 +533,7 @@ def build_report(res: pd.DataFrame, *, run_seconds: float | None = None,
                    for k in range(max(1, math.ceil(len(data) / (EXCEL_MAX_ROWS - 1))))]
     _readme(ws1, s, csv_name, data_titles, made, legend)
     _dashboard(ws2, s, " · ".join(note), Counter(cols, data_titles), id_col)
-    _data_sheets(wb, data, groups)
+    _data_sheets(wb, data, groups, headers)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
