@@ -16,7 +16,7 @@ import streamlit as st
 from validator import nyc_geosupport
 from validator import review_store
 from validator.choices import CHOICES, GROUPS, RISKY_GROUPS, apply_choice, highlight, problem_group
-from validator.pipeline import FIELDS, guess_mapping, validate
+from validator.pipeline import FIELDS, city_problem, guess_mapping, map_warning, validate
 from validator.runtools import (Job, JobBoard, Settings, check_folder, fmt_duration, output_name,
                                 remember_mapping, remembered_mapping, save_csv)
 from validator import output as out_cols
@@ -172,6 +172,9 @@ def load_job(job: Job) -> None:
     # Each browser tab gets its own copy: choices in one tab do not change another tab.
     res = job.result.copy()
     st.session_state.result = res
+    st.session_state.res_ver = st.session_state.get("res_ver", 0) + 1
+    for k in ("layout", "layout_ver", "out_id", "out_name"):  # a new file: its own saved columns
+        st.session_state.pop(k, None)
     st.session_state.secs = job.elapsed
     st.session_state.run_names = job.names
     st.session_state.save_name = job.saved_to.name if job.saved_to else output_name(job.names)
@@ -267,6 +270,11 @@ def mapping_problems(df: pd.DataFrame, m: dict) -> list[str]:
             out.append(f"The **ZIP** column `{m['zip']}` does not look like ZIP codes "
                        f"(for example: \"{v.iloc[0]}\"). If it has city, state and ZIP together, "
                        "select it as **City, state and ZIP (one column)**.")
+    if m.get("city") and not m.get("csz") and city_problem(vals(m["city"])):
+        v = vals(m["city"])
+        out.append(f"The **City / town** column `{m['city']}` also holds a state or ZIP code "
+                   f"(for example: \"{v.iloc[0]}\"). Select it as "
+                   "**City, state and ZIP (one column)** instead.")
     if m.get("full") and (m.get("street") or m.get("house")):
         out.append("You selected a **Full address** column and also a **Street** or **House number** "
                    "column. The tool uses the Full address column only. Select one of them.")
@@ -372,6 +380,9 @@ if "result" not in st.session_state:
 
 res: pd.DataFrame = st.session_state.result
 st.caption(f"Done in {fmt_duration(st.session_state.secs)}")
+warn = map_warning(res)
+if warn:
+    st.error(warn, icon="⚠️")
 msg = st.session_state.get("save_msg")
 if msg:
     (st.success if msg[0] == "ok" else st.error)(msg[1])
@@ -455,6 +466,7 @@ LABELS = {
 
 
 def changed(n: int, msg: str = "") -> None:
+    st.session_state.res_ver = st.session_state.get("res_ver", 0) + 1
     msg = msg or ("Saved 1 choice." if n == 1 else "Saved {n:,} choices.")
     st.session_state.result = res
     st.session_state.pop("xlsx", None)
@@ -759,7 +771,8 @@ def confirm_bulk(name: str, idx: list, choice: str) -> None:
 
 def bulk(name: str, rows: pd.DataFrame, choice: str) -> None:
     # Always ask for risky groups; for other groups, ask from CONFIRM_FROM rows.
-    if HAS_KEYS and (len(rows) >= CONFIRM_FROM or (choice == "Match 1" and name in RISKY_GROUPS)):
+    # Not tied to HAS_KEYS: the window works on every Streamlit that runs this app.
+    if len(rows) >= CONFIRM_FROM or (choice == "Match 1" and name in RISKY_GROUPS):
         confirm_bulk(name, list(rows.index), choice)
     else:
         changed(choose(rows.index, choice))
@@ -823,6 +836,120 @@ with tab_bulk:
                                      "Confidence", min_value=0, max_value=1)})
 
 # ---- the full table, editable in the choice column.
+# ---- the output columns: ID and name columns, and the user's order and names.
+in_cols = [c for c in st.session_state.get("in_cols", []) if c in res.columns]
+layout_key = "|".join(sorted(map(str, in_cols)))
+saved = load_output_choices().get(layout_key, {})
+NONE = "(none)"
+
+
+def _pick_col(key: str, saved_val, hint) -> str | None:
+    v = st.session_state.get(key)
+    if v is None:  # the first time: the saved choice, else a guess
+        v = saved_val if saved_val in in_cols else out_cols.guess_column(in_cols, hint)
+    return None if v in (None, NONE) or v not in in_cols else v
+
+
+id_col = _pick_col("out_id", saved.get("id"), out_cols.ID_HINT)
+name_col = _pick_col("out_name", saved.get("name"), out_cols.NAME_HINT)
+# Input columns at the front (older saved choices) or after the validator's columns.
+first = [c for c in saved.get("first", [c for c in (id_col, name_col) if c]) if c in in_cols]
+for c in (id_col, name_col):
+    if c and c not in first:
+        first.append(c)
+near = [c for c in saved.get("near", []) if c in in_cols and c not in first]
+opts = dict(id_col=id_col, name_col=name_col, first=first, near=near)
+
+
+def _standard_table() -> pd.DataFrame:
+    """The output table with the standard order and names (cached until a choice changes)."""
+    key = (st.session_state.get("res_ver", 0), id(res), repr(opts))
+    hit = st.session_state.get("_out_cache")
+    if hit is None or hit[0] != key:
+        hit = (key, output_table(res, **opts))
+        st.session_state._out_cache = hit
+    return hit[1]
+
+
+std_out = _standard_table()
+std_cols = [str(c) for c in std_out.columns]
+std_groups = out_cols.column_groups(std_cols, first, near)
+layout = out_cols.merge_layout(std_cols, std_groups,
+                               st.session_state.get("layout", saved.get("layout")))
+opts["layout"] = layout
+EDIT_COL = "✏️ Your choice"
+
+
+def store_choice() -> None:
+    """Save the output-column choice for files with the same columns."""
+    if not in_cols:
+        return
+    lay = st.session_state.get("layout", layout)
+    choice = {"id": _pick_col("out_id", saved.get("id"), out_cols.ID_HINT),
+              "name": _pick_col("out_name", saved.get("name"), out_cols.NAME_HINT),
+              "first": first, "near": near, "layout": lay}
+    save_output_choice(layout_key, choice)
+    st.session_state.pop("xlsx", None)
+    st.session_state.pop("csv", None)
+
+
+def out_changed() -> None:
+    store_choice()
+
+
+def layout_changed() -> None:
+    """Apply the edits of the column table: a new position, a new name, show or hide."""
+    ed = st.session_state.get(f"layout_ed_{st.session_state.get('layout_ver', 0)}", {})
+    lay = [dict(d) for d in layout]
+    moves = []
+    for pos, ch in sorted((ed.get("edited_rows") or {}).items(), key=lambda x: int(x[0])):
+        d = lay[int(pos)]
+        if "Name in the output file" in ch:
+            d["header"] = str(ch["Name in the output file"] or "").strip() or d["col"]
+        if "Show in the table" in ch:
+            d["show"] = bool(ch["Show in the table"])
+        if ch.get("Position") is not None:
+            moves.append((d["col"], int(ch["Position"])))
+    for col, to in moves:
+        i = next(k for k, x in enumerate(lay) if x["col"] == col)
+        d = lay.pop(i)
+        lay.insert(max(0, min(to - 1, len(lay))), d)
+    st.session_state.layout = lay
+    st.session_state.layout_ver = st.session_state.get("layout_ver", 0) + 1  # a fresh editor
+    store_choice()
+
+
+def layout_reset() -> None:
+    st.session_state.layout = out_cols.default_layout(std_cols, std_groups)
+    st.session_state.layout_ver = st.session_state.get("layout_ver", 0) + 1
+    store_choice()
+
+
+def layout_editor() -> None:
+    names = out_cols.layout_headers(layout)
+    df = pd.DataFrame({
+        "Position": range(1, len(layout) + 1),
+        "Column": [d["col"] for d in layout],
+        "Name in the output file": [names[d["col"]] for d in layout],
+        "Show in the table": [d["show"] for d in layout],
+    })
+    st.markdown("**Names and order.** To move a column, type its new position number. "
+                "To rename it, type in *Name in the output file*. Hidden columns are still in "
+                "the CSV and Excel files.")
+    st.data_editor(
+        df, hide_index=True, width="stretch", height=min(38 * (len(df) + 1), 600),
+        disabled=["Column"], key=f"layout_ed_{st.session_state.get('layout_ver', 0)}",
+        on_change=layout_changed,
+        column_config={
+            "Position": st.column_config.NumberColumn(min_value=1, max_value=len(df), step=1,
+                                                      width="small"),
+            "Column": st.column_config.TextColumn("Column (standard name)"),
+            "Name in the output file": st.column_config.TextColumn(width="medium"),
+            "Show in the table": st.column_config.CheckboxColumn(width="small"),
+        })
+    st.button("Reset to the standard names and order", on_click=layout_reset)
+
+
 def save_table_edits() -> None:
     """Save a choice the moment you pick it in the table (no Save button, so a filter
     change cannot lose it)."""
@@ -831,7 +958,7 @@ def save_table_edits() -> None:
     edits = st.session_state.get("editor", {}).get("edited_rows", {})
     by_choice: dict[str, list] = {}
     for pos, change in edits.items():
-        ch = (change or {}).get("choose")
+        ch = (change or {}).get(EDIT_COL)
         if ch and int(pos) < len(ids) and ids[int(pos)] in r.index:
             idx = ids[int(pos)]
             if ch != (r.at[idx, "choose"] or ""):
@@ -853,65 +980,49 @@ with tab_all:
     view = res[res.status.isin(show)]
     st.caption(f"{len(view):,} of {len(res):,} rows shown.")
     st.session_state.table_ids = list(view.index)
-    key_cols = ["choose", "status", "confidence", "input_address", "std_address", "reason",
-                "option_1", "option_2", "option_3", "source_file"]
-    orig_cols = [c for c in res.columns if c not in key_cols and not c.startswith("std_")
-                 and c not in ("county", "latitude", "longitude", "bbl", "bin", "source")]
+    show_all = st.toggle("Show all columns (also the columns from your source file)",
+                         key="show_all_cols",
+                         help="Change the names and order of the columns in step 4, "
+                              "*Columns of the output file*.")
+    shown = [d["col"] for d in layout if show_all or d["show"]]
+    heads = out_cols.layout_headers(layout, reserved=[EDIT_COL])
+    table = std_out.loc[view.index, shown].rename(columns=heads)
+    table.insert(0, EDIT_COL, res.loc[view.index, "choose"].fillna("").astype(str))
     st.caption("To choose in the table: click a cell in the **✏️ Your choice** column and pick a value. "
-               "The choice is saved at once. The other columns are read-only.")
-    table = view[key_cols + orig_cols].copy()
-    table["choose"] = table["choose"].fillna("").astype(str)
-    table["status"] = table["status"].map(lambda c_: SHORT.get(c_, c_))
+               "The choice is saved at once. The other columns are read-only. The columns are in the "
+               "same order, with the same names, as in the output file.")
     st.data_editor(
         table,
         width="stretch",
         hide_index=True,
-        disabled=[c for c in key_cols + orig_cols if c != "choose"],
-        column_config={k: LABELS[k] for k in key_cols if k in LABELS} | {
-            "choose": st.column_config.SelectboxColumn(
-                LABELS["choose"], help="Pick Match 1-3, Keep as entered, or Reject",
-                options=[""] + CHOICES, width="medium"),
-            "status": st.column_config.TextColumn("Result"),
-            "confidence": st.column_config.ProgressColumn("Confidence", min_value=0, max_value=1),
-        },
+        disabled=[c for c in table.columns if c != EDIT_COL],
+        column_config={EDIT_COL: st.column_config.SelectboxColumn(
+            EDIT_COL, help="Pick Match 1-3, Keep as entered, or Reject",
+            options=[""] + CHOICES, width="medium")},
         key="editor",
         on_change=save_table_edits,
     )
 
 # Download.
 st.subheader("4. Download")
-in_cols = [c for c in st.session_state.get("in_cols", []) if c in res.columns]
-layout_key = "|".join(sorted(map(str, in_cols)))
-saved = load_output_choices().get(layout_key, {})
-pick = lambda cols: [c for c in cols if c in in_cols]  # noqa: E731
-with st.expander("Columns of the output file", expanded=not saved):
-    st.caption("Your selection is saved for files with the same columns. Columns that you do "
-               "not select move to the end of the file with the prefix src_ (from the source file).")
+# Open the first time for a new column layout. With a key (Streamlit 1.55+) the
+# expander stays open or closed after an edit in it.
+st.session_state.setdefault("cols_open", not saved)
+_exp_kw = {"key": "cols_exp"} if "key" in inspect.signature(st.expander).parameters else {}
+with st.expander("Columns of the output file: names and order", expanded=st.session_state.cols_open,
+                 **_exp_kw):
+    st.caption("Your choices are saved for files with the same columns. They are used in the "
+               "table above, the CSV, and the Excel file.")
     o1, o2 = st.columns(2)
     none = "(none)"
-    id_guess = saved.get("id") or out_cols.guess_column(in_cols, out_cols.ID_HINT)
-    id_col = o1.selectbox("ID column from your file (the join key), if it has one", [none] + in_cols,
-                          index=([none] + in_cols).index(id_guess) if id_guess in in_cols else 0,
-                          help="The file checks it for empty and repeated IDs.")
-    name_guess = saved.get("name") or out_cols.guess_column(in_cols, out_cols.NAME_HINT)
-    name_col = o2.selectbox("Person name column, if your file has one (to find duplicates)", [none] + in_cols,
-                            index=([none] + in_cols).index(name_guess) if name_guess in in_cols else 0)
-    id_col = None if id_col == none else id_col
-    name_col = None if name_col == none else name_col
-    default_first = pick(saved.get("first", [c for c in (id_col, name_col) if c]))
-    first = st.multiselect("Show first, after the mailing decision (in this order)", in_cols,
-                           default=default_first)
-    near = st.multiselect("Show after the validator's columns (for example the source row)",
-                          [c for c in in_cols if c not in first],
-                          default=[c for c in pick(saved.get("near", [])) if c not in first])
-choice = {"id": id_col, "name": name_col, "first": first, "near": near}
-if choice != saved and in_cols:
-    save_output_choice(layout_key, choice)
-if choice != st.session_state.get("out_choice"):
-    st.session_state.out_choice = choice
-    st.session_state.pop("xlsx", None)
-    st.session_state.pop("csv", None)
-opts = dict(id_col=id_col, name_col=name_col, first=first, near=near)
+    o1.selectbox("ID column from your file (the join key), if it has one", [none] + in_cols,
+                 index=([none] + in_cols).index(id_col) if id_col in in_cols else 0,
+                 key="out_id", on_change=out_changed,
+                 help="The file checks it for empty and repeated IDs.")
+    o2.selectbox("Person name column, if your file has one (to find duplicates)", [none] + in_cols,
+                 index=([none] + in_cols).index(name_col) if name_col in in_cols else 0,
+                 key="out_name", on_change=out_changed)
+    layout_editor()
 
 if save_folder:
     name_ = st.session_state.get("save_name") or output_name(st.session_state.get("run_names", []))

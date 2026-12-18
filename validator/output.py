@@ -268,3 +268,68 @@ def column_groups(cols: list[str], first: list[str], near: list[str]) -> dict[st
         else:
             g[c] = TECHG
     return g
+
+
+# ---------------------------------------------------------------- column layout
+# The user's column order, header names, and which columns the app's table shows.
+# A layout is a list of {"col": output name, "header": name to write, "show": bool}
+# in the order of the file. The CSV, the Excel Data sheet, and the app's table use it.
+def default_layout(cols: list[str], groups: dict[str, str]) -> list[dict]:
+    return [{"col": c, "header": c, "show": groups.get(c) not in (TECHG, SRC)} for c in cols]
+
+
+def merge_layout(cols: list[str], groups: dict[str, str], saved) -> list[dict]:
+    """The saved layout for these columns. Saved columns that the output no longer has
+    are dropped; new output columns go after the column that is before them in the
+    standard order (at the end if that is not possible)."""
+    have = set(cols)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for d in saved or []:
+        if not isinstance(d, dict) or d.get("col") not in have or d["col"] in seen:
+            continue
+        seen.add(d["col"])
+        out.append({"col": d["col"], "header": str(d.get("header") or "").strip() or d["col"],
+                    "show": bool(d.get("show", True))})
+    for i, d in enumerate(default_layout(cols, groups)):
+        if d["col"] in seen:
+            continue
+        prev = next((k for k, x in enumerate(out) if i and x["col"] == cols[i - 1]), None)
+        out.insert(len(out) if prev is None else prev + 1, d)
+        seen.add(d["col"])
+    return out
+
+
+def layout_headers(layout: list[dict], reserved=()) -> dict[str, str]:
+    """Output name -> header. An empty or repeated header keeps the output name."""
+    used = {str(r).lower() for r in reserved}
+    out = {}
+    for d in layout:
+        h = " ".join(str(d.get("header") or "").split()) or d["col"]
+        if h.lower() in used:
+            h = d["col"]
+        k = 2
+        base = h
+        while h.lower() in used:
+            h, k = f"{base}_{k}", k + 1
+        used.add(h.lower())
+        out[d["col"]] = h
+    return out
+
+
+def layout_order(cols: list[str], layout: list[dict] | None) -> list[str]:
+    """The columns in layout order. Columns not in the layout keep their place at the end."""
+    if not layout:
+        return list(cols)
+    order = [d["col"] for d in layout if d.get("col") in set(cols)]
+    return order + [c for c in cols if c not in set(order)]
+
+
+def apply_layout(df: pd.DataFrame, layout: list[dict] | None) -> pd.DataFrame:
+    """The output table in the user's column order, with the user's header names.
+    No column is removed: the "show" flag is for the app's table only."""
+    if not layout:
+        return df
+    order = layout_order([str(c) for c in df.columns], layout)
+    names = layout_headers([d for d in layout if d.get("col") in set(order)])
+    return df[order].rename(columns=names)

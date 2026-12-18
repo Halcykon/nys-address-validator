@@ -225,3 +225,46 @@ def rename_reserved(df: pd.DataFrame, output_cols: list[str]) -> pd.DataFrame:
             ren[c] = new
             taken.add(new.lower())
     return df.rename(columns=ren) if ren else df
+
+
+# A run where many rows fail in the same way is usually a wrong column choice
+# (for example a "City, State ZIP" column chosen as City), not bad addresses.
+FAIL_SHARE = 0.20
+FAIL_MIN_ROWS = 20
+
+
+def map_warning(res: pd.DataFrame) -> str:
+    """A plain warning when too many rows could not be read or found, or ''.
+
+    Counts the rows with an address (not EMPTY, PO_BOX or OUT_OF_STATE) whose
+    status is NO_SUCH_STREET or INCOMPLETE.
+    """
+    if "status" not in res or not len(res):
+        return ""
+    status = res["status"].fillna("")
+    reason = res["reason"].fillna("").astype(str) if "reason" in res else pd.Series("", index=res.index)
+    base = ~status.isin(["EMPTY", "PO_BOX", "OUT_OF_STATE"])
+    n = int(base.sum())
+    if n < FAIL_MIN_ROWS:
+        return ""
+    no_area = (base & reason.str.startswith("ZIP and city not found")).sum()
+    failed = (base & status.isin(["NO_SUCH_STREET", "INCOMPLETE"])).sum()
+    if failed / n <= FAIL_SHARE:
+        return ""
+    pct = f"{failed / n:.0%}"
+    if no_area / n > FAIL_SHARE / 2:
+        why = (f"For {no_area:,} rows the tool found no known ZIP code or city. This usually "
+               "means that the wrong column is selected for City or ZIP. If one column has "
+               "city, state and ZIP together, select it as **City, state and ZIP (one column)**.")
+    else:
+        why = ("This usually means that a wrong column is selected for the house number, "
+               "the street or the full address.")
+    return (f"**{failed:,} of {n:,} rows ({pct}) are \"Street not found\" or \"Incomplete\".** "
+            f"{why} Check the columns in step 1 and validate again.")
+
+
+def city_problem(values: pd.Series) -> bool:
+    """True if a City column mostly holds ZIP codes or 'NY' ("ALBANY NY 12207")."""
+    v = values.astype(str).str.strip()
+    v = v[v != ""]
+    return bool(len(v)) and v.str.contains(r"\b\d{5}\b|\bNY\b", case=False, regex=True).mean() >= 0.5
