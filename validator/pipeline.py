@@ -6,7 +6,7 @@ import re
 import pandas as pd
 
 from .classify import EMPTY, NOT_FOUND, OUT_OF_STATE, PO_BOX, Result, split_not_found
-from .normalize import Address, from_parts, parse_full, street_display, unit_label, zip_note
+from .normalize import Address, from_parts, parse_full, street_display, unit_label, usps_unit, zip_note
 from .router import borough_for
 from .statewide_duckdb import StatewideMatcher
 
@@ -110,7 +110,7 @@ def input_line(row, m: dict) -> str:
 
 def _cols(r: Result, a: Address, raw: str = "") -> dict:
     b = r.best
-    unit = " ".join(x for x in (a.unit, r.unit) if x)
+    unit = usps_unit(" ".join(x for x in (a.unit, r.unit) if x))
     d = {
         "status": r.status,
         "confidence": r.confidence,
@@ -128,7 +128,7 @@ def _cols(r: Result, a: Address, raw: str = "") -> dict:
         "bbl": (b.extra.get("bbl", "") if b else ""),
         "bin": (b.extra.get("bin", "") if b else ""),
         "source": r.source,
-        "reason": "; ".join(x for x in (r.reason, zip_note(a.zip)) if x),
+        "reason": "; ".join(x for x in (r.reason, *a.remarks, zip_note(a.zip)) if x),
     }
     if b and unit:
         d["std_address"] = d["std_address"].replace(",", f" {unit_label(unit)},", 1)
