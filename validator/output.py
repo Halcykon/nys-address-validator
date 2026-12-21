@@ -19,6 +19,12 @@ import pandas as pd
 
 from .choices import LINE_RE, problem_group
 from .normalize import DIRECTIONS, SUFFIXES, unit_label
+from .usps import USPS_SUFFIX, usps_city
+
+# Street suffixes for the output: Publication 28 Appendix C1, plus the matcher's list.
+OUT_SUFFIX = SUFFIXES | USPS_SUFFIX
+# USPS addresses have no punctuation (Publication 28): "O'BRIEN" -> "OBRIEN", "ST. JAMES" -> "ST JAMES".
+_PUNCT_RE = re.compile(r"['.,`\u2019]")
 
 # ---------------------------------------------------------------- decisions
 OK, CHECK, NO = "1 OK TO MAIL", "2 CHECK BEFORE MAILING", "3 DO NOT MAIL"
@@ -108,21 +114,22 @@ GROUP_SHORT = {
 
 
 def usps_street(street: str) -> str:
-    """'WEST 42ND STREET' -> 'W 42ND ST', 'PARK AVENUE SOUTH' -> 'PARK AVE S'.
+    """'WEST 42ND STREET' -> 'W 42ND ST', 'PARK AVENUE SOUTH' -> 'PARK AVE S',
+    'ROCKY GLEN' -> 'ROCKY GLN', "O'BRIEN AVENUE" -> 'OBRIEN AVE'.
 
     A direction that is the street name stays a word ('EAST STREET' -> 'EAST ST').
     """
-    t = " ".join(str(street or "").upper().split()).split()
+    t = _PUNCT_RE.sub("", " ".join(str(street or "").upper().split())).split()
     if len(t) < 2:
         return " ".join(t)
     last = len(t) - 1
-    if len(t) >= 3 and t[last] in DIRECTIONS and t[last - 1] in SUFFIXES:  # postdirectional
+    if len(t) >= 3 and t[last] in DIRECTIONS and t[last - 1] in OUT_SUFFIX:  # postdirectional
         t[last] = DIRECTIONS[t[last]]
         last -= 1
-    if t[0] in DIRECTIONS and (last >= 2 or t[last] not in SUFFIXES):     # predirectional
+    if t[0] in DIRECTIONS and (last >= 2 or t[last] not in OUT_SUFFIX):     # predirectional
         t[0] = DIRECTIONS[t[0]]
-    if last > 0 and t[last] in SUFFIXES:
-        t[last] = SUFFIXES[t[last]]
+    if last > 0 and t[last] in OUT_SUFFIX:
+        t[last] = OUT_SUFFIX[t[last]]
     return " ".join(t)
 
 
@@ -130,7 +137,7 @@ def usps_line(house: str, street: str, unit: str, city: str, zip_: str) -> str:
     line1 = " ".join(x for x in (str(house or "").strip(), usps_street(street)) if x)
     if unit:
         line1 = f"{line1} {unit_label(unit)}"
-    return f"{line1}, {str(city or '').upper()} NY {zip_}".strip()
+    return f"{line1}, {usps_city(city, zip_)} NY {zip_}".strip()
 
 
 def usps_option(line: str) -> str:
@@ -198,7 +205,8 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
         [" ".join(x for x in (h.strip(), usps_street(s)) if x) for h, s in
          zip(get("std_house"), get("std_street"))], index=idx).where(has_match, "")
     out["val_apt_unit"] = get("std_unit").map(lambda u: unit_label(u) if u else "").where(has_match, "")
-    out["val_city"] = get("std_city").str.upper().where(has_match, "")
+    out["val_city"] = pd.Series([usps_city(c, z) for c, z in zip(get("std_city"), get("std_zip"))],
+                                index=idx).where(has_match, "")
     out["val_state"] = pd.Series("NY", index=idx).where(has_match, "")
     out["val_zip"] = get("std_zip").where(has_match, "")
 
