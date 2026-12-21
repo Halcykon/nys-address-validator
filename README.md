@@ -13,6 +13,11 @@ A local tool that checks New York State addresses in CSV files.
   - **NO_SUCH_STREET**: no street with that name, or a similar name, in that
     ZIP or city. This is most likely a bad address.
   - **INCOMPLETE**: no house number, no street, or no ZIP and no city.
+- Two kinds of rows are not checked, because the reference data does not
+  have them:
+  - **OUT_OF_STATE**: an address in another state ("..., HOBOKEN NJ 07030").
+    It is still deliverable: mail it as written.
+  - **PO_BOX**: a PO Box ("PO BOX 12"). It can be a good mailing address.
 
 The tool cannot say if an address gets mail. Only USPS can say that. The
 NYS data has no PO boxes, and it does not have all new buildings.
@@ -162,13 +167,29 @@ drag CSV files onto it too. If you move the folder, run it again.
    Streamlit does not ask for an email address.
 2. Drag one or more CSV files into the drop zone. Or, in step 1, drag the CSV
    files onto **Start Validator.bat**: the validator opens with these files.
-3. Check the column selections. The tool guesses them from the header names.
-4. Click **Validate**.
+3. Check the column selections. The tool guesses them from the header names. When a new file has the same column names as an earlier file, the tool uses the columns that you selected for that file.
+4. Click **Validate**. The page shows the rows done, the speed (rows per second), and the time left. The run continues if you close the browser tab. To see it again, open http://localhost:8501. Do not close the black Validator window.
 5. Make a choice for the REVIEW rows in one of the three tabs:
-   - **Review one by one**: your address is next to Match 1-3. Select one, then click **Save and next**.
+   - **Review one by one**: your address is next to Match 1-3. Click a choice, or press its key. Each choice saves the row and opens the next row that needs a choice.
+     - Keys: **1**, **2**, **3** = Match 1-3 · **4** = keep as entered · **5** = reject · **←** = back · **→** = skip · **Ctrl+Z** = undo the last choice (also for bulk choices).
+     - Press **?** (or click **Shortcuts**) to see all keys in a window. **Esc** closes it.
+     - A yellow **Check with care** box shows on rows where the house number, street or town changes. Look at these before you press a key.
+   - **Bulk choices** for 25 rows or more ask you to confirm first. The window shows the first rows.
+   - **Download CSV** and **Download Excel** make the file when you click, so the file always has your newest choices.
+     - The keys do not work while the cursor is in a text box. Click an empty area of the page first.
+   - **Continue later**: the tool saves your choices on this computer (`data/review_saves`) after each choice. Drop the same files again, click **Validate**, then click **Continue where I stopped**. The saved choices are only for those exact files and columns.
    - **Bulk choices**: the REVIEW rows are in groups of the same problem. Accept Match 1 for a whole group, keep a whole group as entered, or click **Review these**.
    - **All rows (table)**: select a value in the **✏️ Your choice** column, then click **Save my choices**.
 6. Click **Download CSV**, or **Prepare Excel file** and then **Download Excel**. The Excel file has separate sheets for REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, and INCOMPLETE rows.
+
+### Save the results to a folder automatically
+
+1. In the sidebar, under **Save results**, paste a folder path, for example `\\server\share\addresses` or `H:\Documents\results`. To get the path, click the address bar in File Explorer and copy it.
+2. Turn on **Save the results to this folder after each run**.
+3. When a run ends, the tool writes `<input file>_validated_<date>_<time>.csv` to that folder. You do not have to click Download.
+4. After you make REVIEW choices, click **💾 Save to my folder**. The tool replaces the file of this run with a file that has your choices.
+
+The tool keeps the folder, the on/off setting, and the column selections in `data\settings.json`. Updates do not change the `data` folder.
 
 ## Best input format
 
@@ -194,11 +215,19 @@ Keep ZIP codes as text, so that Excel does not remove leading zeros.
 
 ## Output columns
 
+**Change the names and order.** In step 4, open *Columns of the output file:
+names and order*. Type a new position number to move a column, or type a new
+name. Untick *Show in the table* to hide a column in the app's table (it is
+still in the files). The app uses your names and order in the table, the CSV,
+and the Excel Data sheet, and remembers them for files with the same columns.
+*Reset* gives the standard names and order. In the *All rows (table)* tab,
+*Show all columns* also shows the columns from your source file.
+
 The tool keeps all your columns and adds these columns:
 
 | Column | Meaning |
 |---|---|
-| `status` | VALID, FIXED, REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, INCOMPLETE, or EMPTY. After your choices also KEPT or REJECTED |
+| `status` | VALID, FIXED, REVIEW, HOUSE_NOT_FOUND, NO_SUCH_STREET, INCOMPLETE, PO_BOX, OUT_OF_STATE, or EMPTY. After your choices also KEPT or REJECTED |
 | `input_address` | Your address on one line, as it is in your file |
 | `confidence` | 0 to 1 |
 | `std_house`, `std_street`, `std_unit`, `std_city`, `std_state`, `std_zip` | The standardized (corrected) address parts |
@@ -429,8 +458,10 @@ data. Work on them is in progress.
   with a similar name is ("HILL LN" and "HILLTOP LN"), the tool can change
   it automatically. The street in your file can be a real street in a
   different town.
-- PO boxes and rural routes ("PO BOX 12", "RR 2 BOX 5") have the status
-  INCOMPLETE. The tool cannot check them with the NYS data.
+- PO boxes ("PO BOX 12") have the status PO_BOX, and addresses in another
+  state have the status OUT_OF_STATE (still deliverable, mailed as written).
+  The tool does not check them. Rural
+  routes ("RR 2 BOX 5") have the status INCOMPLETE.
 - A fraction in the house number ("123 1/2 MAIN ST") and a house number
   without a space ("123MAIN ST") are not read correctly from the street column.
 
