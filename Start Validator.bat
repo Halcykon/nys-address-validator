@@ -1,5 +1,6 @@
 @echo off
 REM Starts the NY Address Validator in your browser. No admin rights needed.
+REM Drag one or more CSV files onto this file to open the validator with them.
 cd /d "%~dp0"
 REM Portable version (the ZIP with its own Python in the "python" folder):
 REM the launcher shows a setup page with Install and Download buttons.
@@ -39,8 +40,21 @@ if not exist "data\ny_addresses.duckdb" if not exist "data\sample.duckdb" (
   ".venv\Scripts\python.exe" scripts\build_pad.py sample\sample_pad_bobaadr.txt --db data\sample.duckdb
   if errorlevel 1 goto :failed
 )
-echo Opening http://localhost:8501 ... Close this window to stop the validator.
-".venv\Scripts\python.exe" -m streamlit run app.py
+REM Streamlit asks for an email address on its first start. Answer it once with
+REM "no email" (the same as pressing Enter), so the validator starts at once.
+if not exist "%USERPROFILE%\.streamlit\credentials.toml" (
+  mkdir "%USERPROFILE%\.streamlit" 2>nul
+  > "%USERPROFILE%\.streamlit\credentials.toml" (
+    echo [general]
+    echo email = ""
+  )
+)
+echo Starting the validator. Your browser shows the progress.
+echo Close this window to stop the validator.
+REM The loading page shows a progress bar and opens the validator when it is ready.
+start "" "%~dp0scripts\loading.html"
+REM CSV files that you drag onto this .bat file are passed to the app after "--".
+".venv\Scripts\python.exe" -m streamlit run app.py --server.headless true -- %*
 exit /b 0
 
 :failed

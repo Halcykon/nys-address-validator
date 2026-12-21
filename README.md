@@ -121,6 +121,26 @@ give the names yourself, for example:
 Update the data each quarter: do step 3 again. Then do step 5 again,
 because step 3 makes a new database file.
 
+### Update the tool (no Git necessary)
+
+Double-click **Update Validator.bat**. It downloads the newest version from
+GitHub and copies the new program files over the old ones. It does not change
+the `data` folder (your databases) or the `.venv` folder (your packages). If
+`requirements.txt` changed, it installs the packages again. Admin rights and
+Git are not necessary.
+
+- Close the validator first (close its black window). The update stops if
+  the validator is open.
+- If your folder came from an older "Download ZIP" and does not have
+  **Update Validator.bat**, download only that file from GitHub (open the
+  file on GitHub, then click **Download raw file**) into the folder, and
+  double-click it. It gets the rest of the update program by itself.
+- If the download fails on your network, download
+  https://github.com/Halcykon/nys-address-validator/archive/refs/heads/main.zip
+  in your browser and drag the ZIP file onto **Update Validator.bat**.
+- The update does not delete files. A file that the new version does not
+  use any more stays in the folder and does no harm.
+
 ### If you see "No module named duckdb"
 
 The packages are not in the `.venv` folder. A `pip install` that you type
@@ -137,8 +157,16 @@ Start Validator.bat also installs the packages again when one of them is missing
 
 ## How to use
 
-1. Double-click **Start Validator.bat**.
-2. Drag one or more CSV files into the drop zone.
+Tip: double-click **Make Desktop Shortcut.bat** one time. It puts a
+**NY Address Validator** shortcut with an icon on your desktop (no admin
+rights). The shortcut does the same as **Start Validator.bat**, and you can
+drag CSV files onto it too. If you move the folder, run it again.
+
+1. Double-click **Start Validator.bat**. Your browser shows a progress bar
+   while the validator starts (usually 5-30 seconds), then opens the validator.
+   Streamlit does not ask for an email address.
+2. Drag one or more CSV files into the drop zone. Or, in step 1, drag the CSV
+   files onto **Start Validator.bat**: the validator opens with these files.
 3. Check the column selections. The tool guesses them from the header names. When a new file has the same column names as an earlier file, the tool uses the columns that you selected for that file.
 4. Click **Validate**. The page shows the rows done, the speed (rows per second), and the time left. The run continues if you close the browser tab. To see it again, open http://localhost:8501. Do not close the black Validator window.
 5. Make a choice for the REVIEW rows in one of the three tabs:
