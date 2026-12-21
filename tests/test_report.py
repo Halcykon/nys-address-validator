@@ -63,7 +63,7 @@ def test_usps_style():
     assert O.usps_street("EAST STREET") == "EAST ST"
     assert O.usps_street("ROUTE 9") == "ROUTE 9"
     assert O.usps_option("334 STATE STREET, ALBANY NY 12207") == "334 STATE ST, ALBANY NY 12207"
-    assert O.usps_line("49", "STATE STREET", "3", "Albany", "12207") == "49 STATE ST UNIT 3, ALBANY NY 12207"
+    assert O.usps_line("49", "STATE STREET", "3", "Albany", "12207") == "49 STATE ST # 3, ALBANY NY 12207"
 
 
 def test_same_address_and_duplicate_ids():

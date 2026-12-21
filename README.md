@@ -277,14 +277,24 @@ empty, the result is REVIEW.
 ### Step 2b: Unit text in the street column
 
 The tool moves unit text from the street column to the unit
-(`std_unit`), and the `reason` column shows it.
+(`std_unit`), and the `reason` column shows it. The unit is written in
+the USPS form: the short unit word, then the number. The tool uses `#`
+only when the input does not say what kind of unit it is.
 
 | In the street column | Street | Unit |
 |---|---|---|
-| `MAIN ST APT 4B`, `MAIN ST #4B`, `MAIN ST STE 200` | `MAIN ST` | `4B`, `4B`, `200` |
-| `MAIN ST 2ND FL`, `MAIN ST LOT 12`, `MAIN ST BLDG 2 APT 3` | `MAIN ST` | `2ND FL`, `LOT 12`, `BLDG 2 APT 3` |
-| `APT 4B 123 MAIN ST` | `123 MAIN ST` | `4B` |
-| `MAIN ST 4B`, `MAIN ST REAR` (no unit word, or a word that can be a name) | `MAIN ST` | `4B`, `REAR` |
+| `MAIN ST APT 4B`, `MAIN ST #4B`, `MAIN ST SUITE 200` | `MAIN ST` | `APT 4B`, `# 4B`, `STE 200` |
+| `MAIN ST 2ND FLOOR`, `MAIN ST LOT 12`, `MAIN ST BLDING 2, APT 3` | `MAIN ST` | `FL 2`, `LOT 12`, `BLDG 2 APT 3` |
+| `APT 4B 123 MAIN ST`, `BLDG C 123 MAIN ST` | `123 MAIN ST` | `APT 4B`, `BLDG C` |
+| `MAIN ST 4B`, `MAIN ST REAR` (no unit word, or a word that can be a name) | `MAIN ST` | `# 4B`, `REAR` |
+
+Text that is not a unit does not go into the unit:
+
+| In the street column | Result |
+|---|---|
+| `SUPER 8 4450 EASTERN BLVD` (a name before the house number) | The name is left out. The `reason` column shows it. |
+| `E 29TH ST 10016 316` (a ZIP code in the street) | ZIP `10016`, unit `# 316` |
+| `E 29TH ST, NEW YOR809` (a city after a comma) | City `NEW YOR`. The numbers are left out. |
 
 The last row is only for a street that is in the data: the tool removes
 the last word only if the rest is a real street of the ZIP or city. So
