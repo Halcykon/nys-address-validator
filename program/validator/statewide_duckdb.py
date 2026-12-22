@@ -281,12 +281,18 @@ class StatewideMatcher:
         toks = sk.split()
         if len(toks) < 2 or not unit_tail(toks[-1]):
             return None
-        rest = " ".join(toks[:-1])
+        n = 1
+        if len(toks) > 2 and toks[-1] in UNIT_WEAK and toks[-2] in UNIT_WEAK:
+            n = 2  # "QUAKER ST LOWER REAR"
+        rest = " ".join(toks[:-n])
+        if n == 2 and rest not in pool and not self._other_spellings(rest, pool, pool_id):
+            n, rest = 1, " ".join(toks[:-1])
         if rest not in pool and not self._other_spellings(rest, pool, pool_id):
             return None
+        unit = " ".join(toks[-n:])
         r = self.fuzzy(replace(a, street=rest, notes=list(a.notes)), boro)
-        note = f"unit '{toks[-1]}' taken from the street column"
-        r.unit = toks[-1]
+        note = f"unit '{unit}' taken from the street column"
+        r.unit = unit
         if r.best:
             r.best.changes.insert(0, note)
         r.reason = "; ".join(x for x in (note, r.reason) if x) if r.status == FIXED else r.reason
