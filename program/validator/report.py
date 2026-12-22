@@ -429,15 +429,14 @@ def _data_sheets(wb, data: pd.DataFrame, groups: dict[str, str], headers: dict |
         sheets.append(ws.title)
         ws.freeze_panes = "B2"
         ws.sheet_properties.outlinePr.summaryRight = False  # the +/- button sits left of a group
-        ws.column_dimensions.max_outline = 2  # openpyxl writes the sheet format before the columns
+        ws.column_dimensions.max_outline = 1  # openpyxl writes the sheet format before the columns
         for i, c in enumerate(cols, 1):
             ws.column_dimensions[get_column_letter(i)].width = widths.get(
                 c, 34 if c in O.MATCHES else max(10, min(len(c) + 2, 24)))
-        # Groups that fold with the +/- buttons above the header: the technical
-        # and source columns (level 1), and the source columns on their own (level 2).
+        # The technical columns fold with the +/- button above the header.
         for c in cols:
-            if groups[c] in (O.TECHG, O.SRC):
-                ws.column_dimensions[L[c]].outline_level = 1 if groups[c] == O.TECHG else 2
+            if groups[c] == O.TECHG:
+                ws.column_dimensions[L[c]].outline_level = 1
         part = data.iloc[s_i * per:(s_i + 1) * per]
         last = len(part) + 1
         ws.auto_filter.ref = f"A1:{get_column_letter(len(cols))}{last}"
@@ -521,7 +520,8 @@ def build_report(res: pd.DataFrame, *, run_seconds: float | None = None,
     headers = O.layout_headers([d for d in layout or [] if d.get("col") in set(cols)])
     first_ok = [c for c in (first or []) if c in cols]
     near_ok = [c for c in (near or []) if c in cols]
-    groups = O.column_groups(cols, first_ok, near_ok)
+    groups = O.column_groups(cols, first_ok, near_ok,
+                             source=O.source_names(res.columns).values())
     legend = [(g, [c for c in cols if groups[c] == g]) for g in O.GROUP_COLOR]
     legend = [(g, cs) for g, cs in legend if cs]
 
