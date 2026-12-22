@@ -708,6 +708,39 @@ def _city_text(city: str, a: "Address") -> str:
     return fixed
 
 
+# The start of a street type, stuck to a unit number: "FREDERICK DOUGLASS BO27E"
+# is "FREDERICK DOUGLASS BOULEVARD", apartment 27E. Unit words are not on the list
+# ("FL2" is floor 2, "PH2" is penthouse 2).
+_CUT_TYPES = sorted({w[:k] for w in ("BOULEVARD", "BLVD", "AVENUE", "STREET", "ROAD", "DRIVE", "PLACE",
+                                      "LANE", "COURT", "PARKWAY", "PKWY", "TERRACE", "HIGHWAY",
+                                      "EXPRESSWAY", "TURNPIKE", "CIRCLE")
+                     for k in range(2, len(w) + 1)} - set(USPS_UNIT) - UNIT_STRONG, key=len, reverse=True)
+_CUT_TYPE_RE = re.compile(r"(%s)(\d+-?[A-Z]?)" % "|".join(_CUT_TYPES))
+
+
+def _has_type(toks: list[str]) -> bool:
+    return any(t in SUFFIXES or t in SUFFIXES.values() for t in toks)
+
+
+def _cut_type_unit(street: str, unit, a: Address) -> tuple[str, object]:
+    """('FREDERICK DOUGLASS', '27E') for ('FREDERICK DOUGLASS BO27E', ''); also when the
+    parser put 'BO27E' in the unit. Only when the street has no street type of its own.
+    A person checks the row: 'BO27E' can also be a real apartment."""
+    toks = _clean(street).split()
+    utoks = _clean(unit).split()
+    if utoks and len(toks) >= 1 and not _has_type(toks):
+        m = _CUT_TYPE_RE.fullmatch(utoks[0])
+        if m:
+            a.doubts.append(f"{utoks[0]} read as street type {m.group(1)} + apartment {m.group(2)}")
+            return street, " ".join([m.group(2), *utoks[1:]])
+    if len(toks) >= 2 and not _has_type(toks[:-1]):
+        m = _CUT_TYPE_RE.fullmatch(toks[-1])
+        if m:
+            a.doubts.append(f"{toks[-1]} read as street type {m.group(1)} + apartment {m.group(2)}")
+            return " ".join(toks[:-1]), " ".join(x for x in (m.group(2), _clean(unit)) if x)
+    return street, unit
+
+
 def _unit_with_remark(text, a: Address) -> str:
     """The unit in USPS form. Words that are not a unit go in the remarks."""
     unit, dropped, unsure = unit_parts(text)
@@ -726,6 +759,7 @@ def from_parts(house=None, street=None, unit=None, city=None, zip=None, state=No
     """
     a = Address(house=_drop_ordinals(_clean(_no_float_zero(house))),
                 zip=str(zip or "").strip(), state=_clean(state))
+    street, unit = _cut_type_unit(str(street or ""), unit, a)
     a.unit = _unit_with_remark(unit, a)
     a.city = _city_text(city, a)
     a.po_box = bool(PO_BOX_RE.match(_clean(street))) or bool(PO_BOX_RE.match(_clean(house)))

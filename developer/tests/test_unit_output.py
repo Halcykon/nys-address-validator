@@ -193,3 +193,28 @@ def test_franks_rows_with_unclear_apartments_go_to_review(nyc_matcher):
             assert out[O.CORRECTED].iloc[i] == corrected, line
         assert why in res.reason.iloc[i], (line, res.reason.iloc[i])
         assert "# C" not in out[O.CORRECTED].iloc[i] and "# D" not in out[O.CORRECTED].iloc[i], line
+
+
+def test_cut_off_street_type_stuck_to_the_apartment():
+    """Frank, 2026-12-22: 'frederick douglass BO27E' -> '# BO27E'. BO is a cut-off BOULEVARD."""
+    for street, unit, want in [("FREDERICK DOUGLASS BO27E", "", ("FREDERICK DOUGLASS", "# 27E")),
+                               ("FREDERICK DOUGLASS", "BO27E", ("FREDERICK DOUGLASS", "# 27E")),
+                               ("LENOX AV5F", "", ("LENOX", "# 5F")),
+                               ("MALCOLM X BL4A", "", ("MALCOLM X", "# 4A"))]:
+        a = from_parts("2300", street, unit, "New York", "10027")
+        assert (a.street, a.unit) == want, street
+        assert a.doubts and "read as street type" in a.doubts[0], street
+    # The street has a type of its own, or the text is a unit word: no change.
+    for street, unit, want in [("OCEAN PKWY BO2", "", "OCEAN PKWY BO2"), ("MAIN ST", "FL2", "MAIN ST"),
+                               ("MAIN ST", "B12", "MAIN ST"), ("MAIN", "PH2", "MAIN")]:
+        a = from_parts("1", street, unit, None, None)
+        assert a.street == want and not a.doubts, (street, unit)
+
+
+def test_cut_off_street_type_goes_to_review(nyc_matcher):
+    res = validate(pd.DataFrame({"a": ["12 pitt BO27E, New York NY 10002", "12 pitt street BLVD7, New York NY 10002"]}),
+                   {"full": "a"}, nyc_matcher)
+    assert res.status.iloc[0] == "REVIEW", res.reason.iloc[0]
+    assert "BO27E read as street type BO + apartment 27E" in res.reason.iloc[0]
+    assert res.std_unit.iloc[0] == "# 27E"
+    assert res.option_1.iloc[0] == "12 PITT STREET, NEW YORK NY 10002"
