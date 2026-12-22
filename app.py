@@ -18,6 +18,7 @@ from validator import nyc_geosupport
 from validator import review_store
 from validator.choices import (CHOICES, GROUPS, RISKY_GROUPS, apply_choice, highlight, problem_group,
                                search_url)
+from validator.dashboard import pct, why_counts
 from validator.pipeline import FIELDS, city_problem, guess_mapping, map_warning, validate
 from validator.runtools import (Job, JobBoard, Settings, check_folder, fmt_duration, output_name,
                                 remember_mapping, remembered_mapping, save_csv)
@@ -33,6 +34,7 @@ SAVES = ROOT / "data" / "review_saves"  # saved REVIEW choices, one file per inp
 SETTINGS = Settings(ROOT / "data" / "settings.json")
 STATUS_ORDER = ["VALID", "FIXED", "REVIEW", "HOUSE_NOT_FOUND", "NO_SUCH_STREET", "INCOMPLETE",
                 "PO_BOX", "OUT_OF_STATE", "EMPTY"]
+TAB_ONE, TAB_BULK, TAB_ALL = "👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"
 
 st.set_page_config(page_title="NY Address Validator", page_icon="📍", layout="wide")
 
@@ -460,26 +462,137 @@ def decision_of(status: str) -> str:
     return WHAT.get(status, ("", CHECK))[1]
 
 
+# Colors of the dashboard bar: one color per mailing decision, lighter for each next result.
+SHADES = {OK: ["#2e9e5b", "#5cc184", "#93d9ad", "#bde8cc", "#d9f2e2"],
+          CHECK: ["#e0a526", "#efc867", "#f5dc9b", "#faebc4"],
+          NO: ["#d64545", "#ea8c8c", "#f2b3b3", "#f8d4d4", "#fbe6e6"]}
+DECISION_ICON = {OK: "✅", CHECK: "⚠️", NO: "⛔"}
+
+
+def results_by_decision(counts: pd.Series) -> dict:
+    """decision -> the results (status codes) that have rows, in the order of SHORT."""
+    return {d: [c_ for c_ in SHORT if decision_of(c_) == d and counts.get(c_, 0)]
+            for d in DECISIONS_SHOWN}
+
+
+def color_of(status: str, groups: dict) -> str:
+    d = decision_of(status)
+    i = groups[d].index(status) if status in groups.get(d, []) else 0
+    return SHADES[d][min(i, len(SHADES[d]) - 1)]
+
+
+def share_bar(width: float, color: str, height: int = 8) -> str:
+    return (f'<div style="height:{height}px;background:rgba(128,128,128,.18);border-radius:4px;'
+            f'overflow:hidden"><div style="width:{width:.1f}%;'
+            f'height:100%;background:{color}"></div></div>')
+
+
+DASH_CSS = """<style>
+[class*="st-key-dash-"] button { justify-content: flex-start; text-align: left; min-height: 2.2rem;
+    padding: .25rem .7rem; }
+[class*="st-key-dash-"] button > div, [class*="st-key-dash-"] button p { width: 100%;
+    justify-content: flex-start; text-align: left; white-space: normal; overflow: visible;
+    text-overflow: clip; }
+</style>"""
+
+
 @st.fragment(run_every="2s")
 def summary() -> None:
-    """The counts. They update by themselves after each pick (the review panel
-    redraws only itself, to be fast)."""
+    """The dashboard: the share of each result, and a click on a result shows why.
+    It updates by itself after each pick (the review panel redraws only itself, to be fast)."""
     r = st.session_state.result
+    total = len(r)
     counts = r.status.value_counts()
     dec = r.status.map(decision_of).value_counts()
-    cols = st.columns(3)
-    for c, d in zip(cols, DECISIONS_SHOWN):
-        c.metric(DECISION_NAME[d], f"{dec.get(d, 0):,}", help=DECISION_HELP[d], border=True)
-    with st.expander("Details: why each row has its result"):
-        for d in DECISIONS_SHOWN:
-            codes = [c_ for c_ in SHORT if decision_of(c_) == d
-                     and (c_ != "NOT_FOUND" or counts.get(c_, 0))]
-            st.caption(DECISION_NAME[d])
-            for c, s_ in zip(st.columns(5), codes):
-                c.metric(SHORT[s_], f"{counts.get(s_, 0):,}", help=HELP.get(s_))
+    groups = results_by_decision(counts)
+    st.markdown(DASH_CSS, unsafe_allow_html=True)
+    st.caption("Each row has one result. Click a result to see why the rows got it.")
+    # One bar for the whole file, in parts for each result.
+    parts = "".join(f'<div title="{SHORT[s_]}: {counts[s_]:,}" style="width:{100 * counts[s_] / total:.2f}%;'
+                    f'background:{color_of(s_, groups)}"></div>'
+                    for d in DECISIONS_SHOWN for s_ in groups[d]) if total else ""
+    legend = "".join(f'<span style="margin-right:1.4rem"><span style="display:inline-block;width:.7rem;'
+                     f'height:.7rem;border-radius:2px;background:{SHADES[d][0]};margin-right:.4rem">'
+                     f'</span>{DECISION_NAME[d]} {pct(dec.get(d, 0), total)}</span>'
+                     for d in DECISIONS_SHOWN)
+    st.markdown(f'<div style="display:flex;height:30px;border-radius:6px;overflow:hidden;'
+                f'margin-bottom:.4rem">{parts}</div><div style="font-size:.9rem;opacity:.8">'
+                f'{legend}</div>', unsafe_allow_html=True)
+    pick = st.session_state.get("dash_pick")
+    if pick is not None and not counts.get(pick, 0):
+        pick = None  # no rows have this result now (for example, all review rows are done)
+    biggest = {d: max((counts[s_] for s_ in groups[d]), default=0) for d in DECISIONS_SHOWN}
+    for col, d in zip(st.columns(3), DECISIONS_SHOWN):
+        with col.container(border=True):
+            st.markdown(f"**{DECISION_ICON[d]} {DECISION_NAME[d]}**", help=DECISION_HELP[d])
+            st.markdown(f'<span style="font-size:1.9rem;font-weight:600">{dec.get(d, 0):,}</span> '
+                        f'<span style="opacity:.7">rows · {pct(dec.get(d, 0), total)}</span>',
+                        unsafe_allow_html=True)
+            for s_ in groups[d]:
+                n = int(counts[s_])
+                b, bar, num = st.columns([5, 1.6, 2.4], vertical_alignment="center", gap="small")
+                if b.button(SHORT[s_], key=f"dash-{s_}", help=HELP.get(s_), use_container_width=True,
+                            type="primary" if s_ == pick else "secondary"):
+                    st.session_state.dash_pick = None if s_ == pick else s_
+                    st.rerun(scope="fragment")
+                bar.markdown(share_bar(100 * n / biggest[d], color_of(s_, groups)),
+                             unsafe_allow_html=True)
+                num.markdown(f'<div style="white-space:nowrap;font-size:.9rem;text-align:right">'
+                             f'{n:,} · {pct(n, total)}</div>', unsafe_allow_html=True)
+    if pick is not None:
+        why_panel(r, pick)
     n = int(counts.get("REVIEW", 0))
     st.write(f"**{n:,} {'row needs' if n == 1 else 'rows need'} your choice.** "
              "Pick a fix one row at a time, or apply one choice to a group of rows.")
+
+
+def why_panel(r: pd.DataFrame, status: str) -> None:
+    """Why the rows of one result got it: the reasons and a few examples."""
+    rows = r[r.status == status]
+    n = len(rows)
+    with st.container(border=True):
+        st.markdown(f"#### {SHORT[status]}: {n:,} {'row' if n == 1 else 'rows'}")
+        st.caption(HELP.get(status, ""))
+        left, right = st.columns([2, 4])
+        counts, overlap = why_counts(status, rows.reason)
+        left.markdown("**Why**" + (" (each row is in one group)" if status == "REVIEW" else ""))
+        top = int(counts.max()) if len(counts) else 1
+        for name, k in counts.items():
+            a, b_, c_ = left.columns([5, 3, 2], vertical_alignment="center")
+            a.markdown(str(name)[:1].upper() + str(name)[1:])
+            b_.markdown(share_bar(100 * k / top, SHADES[decision_of(status)][0]), unsafe_allow_html=True)
+            c_.markdown(f'<div style="white-space:nowrap;font-size:.9rem;text-align:right">'
+                        f'{int(k):,} · {pct(int(k), n)}</div>', unsafe_allow_html=True)
+        if overlap:
+            left.caption("One row can have more than one change, so these numbers do not add up to "
+                         f"{n:,}.")
+        right.markdown("**Examples**")
+        fix_col = "option_1" if status == "REVIEW" else "std_address"
+        ex = rows[["input_address", fix_col, "reason"]].head(5)
+        if not ex[fix_col].fillna("").astype(str).str.strip().any():
+            ex = ex.drop(columns=fix_col)  # no corrected address for these rows
+        right.dataframe(with_search(ex, "input_address", ex["input_address"]),
+                        hide_index=True, use_container_width=True,
+                        column_config={"input_address": LABELS["input_address"], SEARCH_COL: SEARCH_CONFIG,
+                                       fix_col: "Best match" if status == "REVIEW" else "Corrected address",
+                                       "reason": st.column_config.TextColumn("Why", width="large")})
+        if n > len(ex):
+            right.caption(f"{len(ex)} of {n:,} rows shown.")
+        b1, b2, _ = right.columns([1, 1.2, 1]) if status == "REVIEW" else [None, *right.columns([1.2, 2])]
+        if status == "REVIEW" and b1.button("Review these rows", type="primary", key="dash-review"):
+            st.session_state.review_ids = list(rows.index)
+            st.session_state.review_pos = 0
+            st.session_state.review_name = f"{SHORT[status]} ({n:,} rows)"
+            go_to(TAB_ONE)
+        if b2.button(f"Show all {n:,} in the table", key="dash-table"):
+            st.session_state.goto_filter = [status]
+            go_to(TAB_ALL)
+
+
+def go_to(tab: str) -> None:
+    """Open another tab (Streamlit 1.55+), or tell which tab to open."""
+    st.session_state.goto_tab = tab
+    st.rerun(scope="app")
 
 
 DECISIONS_SHOWN = [OK, CHECK, NO]
@@ -622,9 +735,11 @@ st.markdown("""<style>
     padding: 0 .3rem; opacity: .8; }
 </style>""", unsafe_allow_html=True)
 undo_slot = st.container(key="kb-undo")
-TAB_ONE, TAB_BULK, TAB_ALL = "👉 Review one by one", "⚡ Bulk choices", "📋 All rows (table)"
-if HAS_KEYS and st.session_state.get("goto_tab"):  # a button asked to open another tab
-    st.session_state.view_tab = st.session_state.pop("goto_tab")
+if st.session_state.get("goto_tab"):  # a button asked to open another tab
+    if HAS_KEYS:
+        st.session_state.view_tab = st.session_state.pop("goto_tab")
+    else:
+        st.info(f"Open the tab **{st.session_state.pop('goto_tab')}** below.")
 tab_one, tab_bulk, tab_all = st.tabs(
     [TAB_ONE, TAB_BULK, TAB_ALL],
     **({"key": "view_tab", "on_change": "rerun"} if HAS_KEYS else {}))
@@ -1035,6 +1150,8 @@ with tab_all:
     # The same list every time (a choice can add a result such as "Kept by you"), so the
     # filter does not reset when a new result appears.
     present = [c_ for c_ in SHORT if c_ != "NOT_FOUND" or c_ in set(res.status)]
+    if st.session_state.get("goto_filter"):  # the dashboard asked to show one result
+        st.session_state.table_filter = [c_ for c_ in st.session_state.pop("goto_filter") if c_ in present]
     show = st.multiselect(
         "Show these results", present, default=[c_ for c_ in present if c_ != "VALID"],
         key="table_filter",
