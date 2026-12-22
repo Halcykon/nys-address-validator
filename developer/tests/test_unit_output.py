@@ -62,7 +62,8 @@ def test_usps_unit_words():
                         ("4B", "# 4B"), ("BLDING 18 APT 15", "BLDG 18 APT 15"), ("Building C", "BLDG C"),
                         ("2ND FLOOR", "FL 2"), ("3 FLOOR", "FL 3"), ("FLOOR 3RD", "FL 3"),
                         ("#2ND FL REAR", "FL 2 REAR"), ("2ND FLOOR #7", "FL 2 # 7"), ("Suite 100", "STE 100"),
-                        ("Rear", "REAR"), ("Upper", "UPPR"), ("Basement", "BSMT"), ("LOT 12", "LOT 12"), ("", "")]:
+                        ("Rear", "REAR"), ("Upper", "UPPER"), ("UPPR", "UPPR"), ("Lower Rear", "LOWER REAR"),
+                        ("LOWR REAR", "LOWR REAR"), ("Front", "FRONT"), ("Lobby", "LOBBY"), ("Basement", "BSMT"), ("LOT 12", "LOT 12"), ("", "")]:
         assert usps_unit(typed) == want, typed
     # The same text again gives the same result.
     for u in ("APT 1", "# 4B", "FL 2 REAR", "BLDG C # D23"):
@@ -218,6 +219,21 @@ def test_cut_off_street_type_goes_to_review(nyc_matcher):
     assert "BO27E read as street type BO + apartment 27E" in res.reason.iloc[0]
     assert res.std_unit.iloc[0] == "# 27E"
     assert res.option_1.iloc[0] == "12 PITT STREET # 27E, NEW YORK NY 10002"  # Match 1 shows the apartment
+
+
+def test_position_words_stay_as_typed(nyc_matcher):
+    """Frank, 2026-12-22: 'lower rear' became 'LOWR REAR'; he wants the words as typed."""
+    lines = ["12 Pitt Street Lower Rear, New York NY 10002", "12 Pitt Street Lower Rear New York NY 10002",
+             "12 Pitt Street Upper New York NY 10002", "12 Pitt Street LOWR REAR, New York NY 10002"]
+    res = validate(pd.DataFrame({"a": lines}), {"full": "a"}, nyc_matcher)
+    out = O.build_output(res)
+    assert list(out[O.CORRECTED]) == ["12 PITT ST LOWER REAR, NEW YORK NY 10002",
+                                      "12 PITT ST LOWER REAR, NEW YORK NY 10002",
+                                      "12 PITT ST UPPER, NEW YORK NY 10002",
+                                      "12 PITT ST LOWR REAR, NEW YORK NY 10002"]
+    # A town whose name starts with such a word keeps it.
+    a = parse_full("10 Main St Upper Jay NY 12987")
+    assert (a.city, a.unit) == ("UPPER JAY", "")
 
 
 # Frank, 2026-12-22: the apartment was missing from "Best match" (Match 1-3).

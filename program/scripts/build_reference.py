@@ -25,7 +25,7 @@ from validator.normalize import city_key, house_key, street_key, zip_key  # noqa
 
 # Known column names (NENA NG9-1-1 style and older SAM style). Lowercase.
 CANDIDATES = {
-    "house_pre": ["addressnumberprefix", "addnum_pre", "add_number_prefix"],
+    "house_pre": ["addressnumberprefix", "prefixaddressnumber", "addnum_pre", "add_number_prefix"],
     "house": ["addressnumber", "add_number", "addnum", "house_num", "housenumber", "address_number"],
     "house_suf": ["addressnumbersuffix", "addnum_suf", "add_number_suffix"],
     "street_full": ["completestreetname", "fullstreetname", "streetnamefull", "st_full", "street_full",
@@ -187,7 +187,16 @@ def build(src: Path, out: Path, overrides: dict[str, str], layer: str | None = N
     else:
         parts = [q(m[k]) for k in ["st_predir", "st_pretype", "st_name", "st_posttype", "st_postdir"] if m[k]]
         street_sql = f"concat_ws(' ', {', '.join(parts)})"
-    house_sql = "concat_ws('', " + ", ".join(q(m[k]) for k in ["house_pre", "house", "house_suf"] if m[k]) + ")"
+    # A number before the house number is the first part of a Queens house
+    # number ("37-" + "15" -> "37-15"). Other prefixes ("A", "R") are left out:
+    # without this, Queens houses were in the data as "15 81 ST".
+    pre_sql = None
+    if m["house_pre"]:
+        pre = f"trim({q(m['house_pre'])})"
+        pre_sql = (f"CASE WHEN regexp_full_match({pre}, '[0-9]+ ?-?') "
+                   f"THEN regexp_replace({pre}, ' ?-?$', '-') END")
+    house_sql = "concat_ws('', " + ", ".join(
+        x for x in (pre_sql, q(m["house"]), q(m["house_suf"]) if m["house_suf"] else None) if x) + ")"
 
     lat_sql, lon_sql = q(m["lat"]), q(m["lon"])
     if not m["lat"] and "geom" in [c.lower() for c in cols]:
