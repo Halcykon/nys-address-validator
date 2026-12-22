@@ -120,3 +120,19 @@ def test_setup_server_rejects_other_sites(monkeypatch):
         assert e.value.code == 403
     finally:
         server.shutdown()
+
+
+def test_setup_page_update_uses_the_update_program():
+    upd = launcher.update_tool()
+    assert callable(upd.program_dir) and callable(upd.remove_retired)
+    assert upd.build_info_file(launcher.ROOT).name == "build_info.json"
+
+
+def test_sha_from_git_refs():
+    sha = "a" * 40
+    data = (b"001e# service=git-upload-pack\n0000"
+            + b"0155" + b"b" * 40 + b" HEAD\x00multi_ack symref=HEAD:refs/heads/main\n"
+            + b"003f" + b"c" * 40 + b" refs/heads/dev\n"
+            + b"003f" + sha.encode() + b" refs/heads/main\n0000")
+    assert launcher.sha_from_refs(data) == sha
+    assert launcher.sha_from_refs(b"0000") == ""
