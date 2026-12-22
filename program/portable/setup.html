@@ -67,6 +67,8 @@
     <p class="state" id="s-nys"></p>
     <button class="primary" id="b-nys" onclick="run('nys')">Download and build</button>
     <details><summary>I already have the CSV or .gdb file</summary>
+      To download the CSV in your browser, open
+      <code>https://data.gis.ny.gov/api/download/v1/items/dfa176b4cf284539812c05478dc028d2/csv?layers=0</code>.
       Paste the full path of the file (in File Explorer: Shift + right-click the file, then
       "Copy as path"):
       <input type="text" id="nys-path" placeholder="C:\Users\me\Downloads\NYS_Address_Points.csv">
@@ -82,6 +84,14 @@
     <h2><span class="num">3</span>Add the NYC data (PAD)</h2>
     <p class="state" id="s-pad"></p>
     <button class="primary" id="b-pad" onclick="run('pad')">Download and add PAD</button>
+    <details><summary>I already have the PAD zip file</summary>
+      Download the PAD zip in your browser from
+      <code>https://data.cityofnewyork.us/download/bc8t-ecyu/application/zip</code>.
+      Paste the full path of the zip file, or of bobaadr.txt from it
+      (in File Explorer: Shift + right-click the file, then "Copy as path"):
+      <input type="text" id="pad-path" placeholder="C:\Users\me\Downloads\pad.zip">
+      <button id="b-padfile" onclick="run('pad_file', {path: document.getElementById('pad-path').value})">Add from this file</button>
+    </details>
     <details><summary>What does this do?</summary>
       The NYS file has almost no addresses in the five boroughs. This downloads the NYC
       Property Address Directory (PAD) from NYC Open Data and adds it to the database.
@@ -171,8 +181,8 @@ async function refresh() {
        : '<b class="warn">Only the small SYNTHETIC sample data is available.</b> Do step 2 for real results.');
 
   for (const b of document.querySelectorAll('button')) b.disabled = busy;
-  if (!s.packages) for (const id of ['b-open', 'b-nys', 'b-nysfile', 'b-pad']) document.getElementById(id).disabled = true;
-  if (!s.db_main) document.getElementById('b-pad').disabled = true;
+  if (!s.packages) for (const id of ['b-open', 'b-nys', 'b-nysfile', 'b-pad', 'b-padfile']) document.getElementById(id).disabled = true;
+  if (!s.db_main) for (const id of ['b-pad', 'b-padfile']) document.getElementById(id).disabled = true;
 }
 
 refresh();

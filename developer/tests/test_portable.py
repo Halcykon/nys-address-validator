@@ -104,3 +104,25 @@ def test_setup_server_rejects_other_sites(monkeypatch):
         assert e.value.code == 403
     finally:
         server.shutdown()
+
+
+def test_pad_from_a_downloaded_file(tmp_path, monkeypatch):
+    db = tmp_path / "ny.duckdb"
+    db.write_text("x")
+    monkeypatch.setattr(launcher, "DB_MAIN", db)
+    monkeypatch.setattr(launcher, "PAD_DIR", tmp_path / "pad")
+    monkeypatch.setattr(launcher, "need_packages", lambda: None)
+    added = []
+    monkeypatch.setattr(launcher, "add_pad_files", lambda bob: added.append(bob.name))
+    zp = tmp_path / "pad.zip"
+    with zipfile.ZipFile(zp, "w") as z:
+        z.writestr("pad26c/bobaadr.txt", "boro,lhnd\n")
+        z.writestr("pad26c/snd26Ccow.txt", "x")
+    assert launcher.job_pad_file(f'"{zp}"') == "NYC PAD is added."
+    assert added == ["bobaadr.txt"] and (tmp_path / "pad" / "snd26Ccow.txt").exists()
+    other = tmp_path / "other.csv"
+    other.write_text("x")
+    with pytest.raises(launcher.JobError, match="PAD zip"):
+        launcher.job_pad_file(str(other))
+    with pytest.raises(launcher.JobError, match="not found"):
+        launcher.job_pad_file(str(tmp_path / "missing.zip"))

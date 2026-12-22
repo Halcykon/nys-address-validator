@@ -90,16 +90,24 @@ number:
 | **2** The address data | Opens the setup page. Click **Download and build** and **Download and add PAD**. | Each quarter. |
 | **3** Repair | Opens the setup page. Click **Install packages** to install the packages again. | When the tool does not start. |
 
-Git and admin rights are not necessary. If the download fails on your
-network, download
-https://github.com/Halcykon/nys-address-validator/archive/refs/heads/main.zip
-in your browser and drag the ZIP file onto **2 Update.bat**.
+Git and admin rights are not necessary.
+
+If a download does not work on your network (for example, a certificate
+error), download the file in your browser:
+
+- **The program:** download
+  https://github.com/Halcykon/nys-address-validator/archive/refs/heads/main.zip
+  and drag the ZIP file onto **2 Update.bat**. You do not choose a number.
+- **The address data:** on the setup page, open **I already have the CSV or
+  .gdb file** and **I already have the PAD zip file**. Each one shows the
+  download link. Paste the path of the downloaded file, and click the button.
 
 ### A copy from before 22 December 2026
 
 An older copy has **Update Validator.bat** instead of **2 Update.bat**.
-Double-click **Update Validator.bat** one time. It moves your copy to the new
-folders and deletes the old files. Your **data** folder does not change. Then
+Double-click **Update Validator.bat** one time, or drag the main.zip file
+(see above) onto it. It moves your copy to the new folders and deletes the
+old files. Your **data** folder does not change. Then
 double-click **3 Make Desktop Shortcut.bat** again, because the old shortcut
 does not work after the update.
 

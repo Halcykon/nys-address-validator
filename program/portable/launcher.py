@@ -372,6 +372,26 @@ def job_pad() -> str:
     return "NYC PAD is added."
 
 
+def job_pad_file(path: str) -> str:
+    """Add PAD from a file that the user downloaded: the PAD zip or bobaadr.txt."""
+    need_packages()
+    if not DB_MAIN.exists():
+        raise JobError("Get the NYS address data first (step 2).")
+    src = Path(path.strip().strip('"'))
+    if not src.exists():
+        raise JobError(f"File not found: {src}")
+    if src.suffix.lower() == ".zip":
+        JOB.set("Unzipping PAD...", None)
+        bob = extract_pad(src, PAD_DIR)
+    elif src.name.lower() == "bobaadr.txt":
+        bob = src  # build_pad.py finds the snd*.txt file in the same folder
+        PAD_DIR.mkdir(parents=True, exist_ok=True)
+    else:
+        raise JobError("Choose the PAD zip file or bobaadr.txt.")
+    add_pad_files(bob)
+    return "NYC PAD is added."
+
+
 def local_version() -> dict:
     try:
         return json.loads(BUILD_INFO.read_text(encoding="utf-8"))
@@ -391,6 +411,7 @@ def job_open() -> str:
 JOBS = {"install": ("Install packages", job_install),
         "nys": ("Download and build NYS data", job_nys),
         "nys_file": ("Build NYS data from a file", job_nys_file),
+        "pad_file": ("Add NYC PAD from a file", job_pad_file),
         "pad": ("Download and add NYC PAD", job_pad),
         "open": ("Open the validator", job_open)}
 
@@ -475,7 +496,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length) or b"{}")
         except ValueError:
             body = {}
-        args = (str(body.get("path", "")),) if name == "nys_file" else ()
+        args = (str(body.get("path", "")),) if name in ("nys_file", "pad_file") else ()
         if not JOB.start(name, JOBS[name][0]):
             return self._json(409, {"error": "Another step is running. Wait for it to finish."})
         threading.Thread(target=run_job, args=(name, *args), daemon=True).start()
