@@ -93,6 +93,10 @@ class Result:
     source: str = ""
     reason: str = ""
     unit: str = ""  # unit text that the matcher found at the end of the street column
+    # find_in_text: the address was found inside messy text. The unit is the one found
+    # there (not the parser's), and the text that is not part of the address is kept.
+    found_in_text: bool = False
+    leftover: str = ""
 
 
 def decide(cands: list[Candidate], source: str, fail_reason: str) -> Result:

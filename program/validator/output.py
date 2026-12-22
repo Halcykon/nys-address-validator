@@ -51,6 +51,9 @@ ORIGINAL = "original_address"
 CORRECTED = "val_corrected_address"
 WHAT_COL = "val_what_happened"
 DETAILS = "val_details"
+# Text of the address cell that is not in the corrected address or the matches
+# (Frank, 2026-12-22: never dropped without a note). Sort or clean it in Excel.
+LEFTOVER = "val_text_not_used"
 PICK = "val_pick_a_match"
 MATCHES = ["val_match_1", "val_match_2", "val_match_3"]
 PARTS = ["val_street_line", "val_apt_unit", "val_city", "val_state", "val_zip"]
@@ -76,7 +79,7 @@ OUT_NAME = TECH | {"reason": DETAILS, "input_address": ORIGINAL}
 INTERNAL = {"status", "confidence", "input_address", "std_house", "std_street", "std_unit",
             "std_city", "std_state", "std_zip", "std_address", "county", "latitude",
             "longitude", "bbl", "bin", "source", "reason", "option_1", "option_2", "option_3",
-            "choose", "source_file", "review_problem"}
+            "choose", "source_file", "review_problem", "unused_text"}
 
 # Column groups: (name, header color, columns). The README shows the same legend.
 FRONT, PICKG, PARTSG, HOUSEG, YOURS, TECHG, SRC = (
@@ -85,7 +88,8 @@ FRONT, PICKG, PARTSG, HOUSEG, YOURS, TECHG, SRC = (
 GROUP_COLOR = {SRC: "BFBFBF", FRONT: "1F4E79", PICKG: "C55A11", PARTSG: "117A65",
                HOUSEG: "6C3483", YOURS: "44546A", TECHG: "7F7F7F"}
 GROUP_HELP = {
-    FRONT: "The mailing decision, your ID columns, and the original and corrected address.",
+    FRONT: "The mailing decision, your ID columns, the original and corrected address, and any "
+           "text from the address that the tool did not use.",
     PICKG: "For rows that need a choice: a dropdown (Excel) with the 3 possible addresses.",
     PARTSG: "The corrected address in separate parts (USPS style). Only for OK TO MAIL rows.",
     HOUSEG: "Rows that go to the same address, and possible duplicates.",
@@ -189,6 +193,7 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
     out[CORRECTED] = corrected.where(~kept, original.str.upper())
     out[WHAT_COL] = what.str[0]
     out[DETAILS] = reason
+    out[LEFTOVER] = get("unused_text")
     out[PICK] = ""
     review = status.eq("REVIEW")
     out["val_street_line"] = pd.Series(
@@ -238,7 +243,7 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
     return out
 
 
-OURS = {DECISION, ORIGINAL, CORRECTED, WHAT_COL, DETAILS, PICK, ID_REPEAT, RUN_DATE,
+OURS = {DECISION, ORIGINAL, CORRECTED, WHAT_COL, DETAILS, LEFTOVER, PICK, ID_REPEAT, RUN_DATE,
         *MATCHES, *PARTS, *HOUSEHOLD, *TECH.values()}
 
 
@@ -272,7 +277,7 @@ def column_groups(cols: list[str], first: list[str], near: list[str],
     for c in cols:
         if c in source:
             g[c] = SRC
-        elif c in (DECISION, ORIGINAL, CORRECTED, WHAT_COL, DETAILS):
+        elif c in (DECISION, ORIGINAL, CORRECTED, WHAT_COL, DETAILS, LEFTOVER):
             g[c] = FRONT
         elif c == PICK:
             g[c] = PICKG
