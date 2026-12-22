@@ -369,6 +369,7 @@ class Address:
     notes: list[str] = field(default_factory=list)
     po_box: bool = False   # a PO Box, not a street address
     remarks: list[str] = field(default_factory=list)   # shown to the user in "details"
+    doubts: list[str] = field(default_factory=list)    # a person must check the row (REVIEW)
 
     @property
     def out_of_state(self) -> bool:
@@ -396,32 +397,86 @@ def _unit_id(tok: str) -> bool:
     return bool(_UNIT_ID_RE.fullmatch(tok))
 
 
-def _unit_text(toks: list[str]) -> str:
-    """Unit words in USPS form: ['APARTMENT', '4B'] -> 'APT 4B', ['#', '4B'] -> '# 4B'."""
-    return usps_unit(" ".join(toks))
-
-
 def _unit_tokens(text: str) -> list[str]:
     """Words of a unit text. A '#' is a word by itself: '#2ND FL' -> ['#', '2ND', 'FL']."""
-    s = _HASH_RE.sub(" # ", str(text or "").upper()).replace("#", " HASHMARK ")
+    s = _HASH_RE.sub(" # ", str(text or "").upper()).replace("#", " HASHMARK ").replace("&", " AND ")
     return ["#" if t == "HASHMARK" else t.strip("-") for t in _clean(s).split() if t.strip("-")]
 
 
-def usps_unit(text: str | None) -> str:
-    """A unit in USPS form (Publication 28): the short unit word, then the number.
+# A unit word stuck to its number: "APT4B", "APARTMENT-4B", "FL2", "STE100".
+_GLUED_UNIT_RE = re.compile(
+    r"(%s)-?(\d[A-Z0-9-]*|[A-Z]\d[A-Z0-9-]*)" % "|".join(sorted(USPS_UNIT, key=len, reverse=True)))
+# A unit word stuck to a letter: "APTB", "BLDGC" (not "S": "APTS", "UNITS" are plurals).
+_GLUED_LETTER_RE = re.compile(
+    r"(%s)([A-RT-Z])" % "|".join(w for w in sorted(USPS_UNIT, key=len, reverse=True) if len(w) >= 3))
+# A floor number stuck to the floor word: "2FL", "2NDFL", "3RDFLOOR".
+_GLUED_FLOOR_RE = re.compile(r"(\d+)(?:ST|ND|RD|TH)?-?(?:FL|FLR|FLOOR)")
+# Floor numbers as words ("FIRST FLOOR" -> "FL 1").
+_FLOOR_WORDS = {"FIRST": "1", "SECOND": "2", "THIRD": "3", "FOURTH": "4", "FIFTH": "5",
+                  "SIXTH": "6", "SEVENTH": "7", "EIGHTH": "8", "NINTH": "9", "TENTH": "10"}
+# Words that tell which part of the building. They stay as words, with no "#"
+# ("APT 3 LEFT", "GROUND FL"). Other words that are not a unit are left out.
+UNIT_SIDE_WORDS = {"LEFT", "RIGHT", "GROUND", "TOP", "MIDDLE", "BACK", "UPSTAIRS", "DOWNSTAIRS",
+                   "GARDEN", "CELLAR", "ATTIC"}
+# Words that say "the whole house": left out with a note only.
+UNIT_HARMLESS_WORDS = {"PRIVATE", "HOUSE", "HOME", "RESIDENCE", "ENTIRE", "WHOLE", "SINGLE", "FAMILY"}
+# Text that means "no unit".
+_NO_UNIT = {"N A", "NA", "NONE", "NULL", "X", "0"}
 
-    'APARTMENT 1' -> 'APT 1', 'BLDING 18 APT 15' -> 'BLDG 18 APT 15',
-    '2ND FLOOR' -> 'FL 2', '2ND FL REAR' -> 'FL 2 REAR', '#7' -> '# 7'.
-    A unit number without a unit word gets '#' ('4B' -> '# 4B'): USPS uses
-    '#' when the kind of unit is not known.
+
+def _split_glued(toks: list[str]) -> list[str]:
+    out: list[str] = []
+    for t in toks:
+        m = _GLUED_FLOOR_RE.fullmatch(t)
+        if m:
+            out += [m.group(1), "FL"]
+            continue
+        m = _GLUED_UNIT_RE.fullmatch(t) or _GLUED_LETTER_RE.fullmatch(t)
+        out += [m.group(1), m.group(2)] if m else [t]
+    return out
+
+
+def _name_start(toks: list[str]) -> int:
+    """Where a name starts in unit text ("C/O SMITH", "ATTN SMITH"). -1 if there is none."""
+    for k, t in enumerate(toks):
+        if t in ("ATTN", "ATTENTION") or (t, toks[k + 1:k + 2]) in (("C", ["O"]), ("C", ["0"]), ("CARE", ["OF"])):
+            return k
+    return -1
+
+
+def unit_parts(text: str | None) -> tuple[str, str, str]:
+    """(unit in USPS form, words left out, why a person must check it). See usps_unit.
+
+    'PRIVATE HOUSE' -> ('', 'PRIVATE HOUSE', ''), 'APT 3 LEFT' -> ('APT 3 LEFT', '', ''),
+    'C/O SMITH' -> ('', 'C/O SMITH', ''), '2 FL 373' -> ('FL 2 # 373', '', 'not clear what 373 is').
     """
-    toks = _unit_tokens(text)
+    toks = _split_glued(_unit_tokens(text))
+    if " ".join(toks) in _NO_UNIT:
+        return "", "", ""
+    dropped: list[str] = []
+    unsure: list[str] = []
+    # "APT 8G ... D 8G": the same unit number two times. The words between are not the unit.
+    for k, t in enumerate(toks):
+        if _unit_id(t) and not t.isalpha() and t in toks[k + 1:]:
+            m = toks.index(t, k + 1)
+            if any(_unit_id(x) and x not in USPS_UNIT for x in toks[k + 1:m]):
+                unsure.append(f"apartment {t} typed two times")
+                dropped += [x for x in toks[k + 1:m + 1] if x != "#"]
+                toks = toks[:k + 1] + toks[m + 1:]
+            break
+    k = _name_start(toks)
+    if k >= 0:
+        dropped, toks = toks[k:], toks[:k]
+        if dropped[:2] in (["C", "O"], ["C", "0"]):
+            dropped[:2] = ["C/O"]
     out: list[str] = []
     i, n = 0, len(toks)
     while i < n:
         t = toks[i]
         nxt = toks[i + 1] if i + 1 < n else ""
         after = toks[i + 2] if i + 2 < n else ""
+        if t in _FLOOR_WORDS and USPS_UNIT.get(nxt) == "FL":
+            t = _FLOOR_WORDS[t]  # "FIRST FLOOR" -> "FL 1"
         if t == "#" and nxt and _NUMBER_RE.fullmatch(nxt) and USPS_UNIT.get(after) == "FL":
             i += 1  # "#2ND FL": the floor word tells the kind of unit
             continue
@@ -434,12 +489,18 @@ def usps_unit(text: str | None) -> str:
             j = i + 1
             if j < n and toks[j] == "#":
                 j += 1  # "APT #4" -> "APT 4"
-            if j < n and toks[j] not in USPS_UNIT and toks[j] != "#":
-                num = toks[j]
+            num = toks[j] if j < n else ""
+            if word == "FL":
+                num = _FLOOR_WORDS.get(num, num)  # "FLOOR FIRST" -> "FL 1"
+            if num and num not in USPS_UNIT and _unit_id(num):
                 if word == "FL":
                     num = re.sub(r"(?<=\d)(ST|ND|RD|TH)$", "", num)  # "FLOOR 2ND" -> "FL 2"
+                j += 1
+                if j < n and num.isdigit() and re.fullmatch(r"[A-Z]", toks[j]) and toks[j] not in USPS_UNIT:
+                    num += toks[j]  # "APT 4 B" -> "APT 4B"
+                    j += 1
                 out.append(f"{word} {num}")
-                i = j + 1
+                i = j
             else:
                 out.append(word)
                 i += 1
@@ -451,13 +512,49 @@ def usps_unit(text: str | None) -> str:
             else:
                 i += 1
             continue
-        out.append(f"# {t}")
+        if t == "AND" and out and _unit_id(nxt):
+            # "APT 2 & 3": two units. An address line has room for one; the first stays.
+            dropped += [t, nxt]
+            i += 2
+            continue
+        if t in UNIT_SIDE_WORDS:
+            out.append(t)
+        elif _unit_id(t):
+            if out:
+                unsure.append(f"not clear what {t} is")  # "2 FL 373": a number after the unit
+            out.append(f"# {t}")  # a unit number with no unit word: "4B" -> "# 4B"
+        else:
+            dropped.append(t)  # not a unit ("PRIVATE HOUSE")
         i += 1
-    return " ".join(out)
+    if any(w not in UNIT_HARMLESS_WORDS for w in dropped) and not unsure:
+        unsure.append(f"left out of the apartment: {' '.join(dropped)}")
+    return " ".join(out), " ".join(dropped), "; ".join(unsure)
+
+
+def usps_unit(text: str | None) -> str:
+    """A unit in USPS form (Publication 28): the short unit word, then the number.
+
+    'APARTMENT 1' -> 'APT 1', 'BLDING 18 APT 15' -> 'BLDG 18 APT 15',
+    '2ND FLOOR' -> 'FL 2', '2ND FL REAR' -> 'FL 2 REAR', '#7' -> '# 7',
+    'APT4B' -> 'APT 4B', 'FIRST FLOOR' -> 'FL 1', 'APT 4 B' -> 'APT 4B'.
+    A unit number without a unit word gets '#' ('4B' -> '# 4B'): USPS uses
+    '#' when the kind of unit is not known. Only a unit number gets '#'.
+    Words that tell the side of the building ('LEFT', 'GROUND') stay as
+    words. Other words are not a unit and are left out ('PRIVATE HOUSE',
+    'N/A', 'C/O SMITH'); unit_parts tells which words.
+    """
+    return unit_parts(text)[0]
 
 
 def split_unit(street_line: str) -> tuple[str, str]:
-    """('MAIN ST', '4B') for 'Main St Apt 4B'. Both parts are cleaned text.
+    """('MAIN ST', 'APT 4B') for 'Main St Apt 4B'. The unit is in USPS form (usps_unit)."""
+    street, unit = split_unit_text(street_line)
+    return street, usps_unit(unit)
+
+
+def split_unit_text(street_line: str) -> tuple[str, str]:
+    """('MAIN ST', 'APARTMENT 4B') for 'Main St Apartment 4B'. Both parts are cleaned text;
+    the unit is as typed (usps_unit makes the USPS form).
 
     Finds unit text in these forms (the street name is never empty):
       MAIN ST APT 4B      MAIN ST #4B        MAIN ST BLDG 2 APT 3
@@ -473,8 +570,8 @@ def split_unit(street_line: str) -> tuple[str, str]:
     # The unit before the house number ("APT 4B 123 MAIN ST", "BLDG C 305 LINDEN BLVD").
     lead = _lead_unit(toks)
     if lead:
-        rest, unit = split_unit(" ".join(toks[lead:]))
-        return rest, " ".join(x for x in (_unit_text(toks[:lead]), unit) if x)
+        rest, unit = split_unit_text(" ".join(toks[lead:]))
+        return rest, " ".join(x for x in (" ".join(toks[:lead]), unit) if x)
     last = len(toks) - 1
     for p in range(1, len(toks)):
         if toks[p] not in UNIT_STRONG:
@@ -485,9 +582,10 @@ def split_unit(street_line: str) -> tuple[str, str]:
         start = p
         # "2ND FL", "3 FLOOR": the number is before the word.
         if toks[p] in UNIT_FLOOR and p >= 2 and _NUMBER_RE.fullmatch(toks[p - 1]) and (
-                p == last or toks[p + 1] in UNIT_STRONG):
+                p == last or toks[p + 1] in UNIT_STRONG
+                or (toks[p - 2] not in _NUMBER_AFTER_WORDS and toks[p - 2] not in DIRECTIONS)):
             start = p - 1
-        return " ".join(toks[:start]), _unit_text(toks[start:])
+        return " ".join(toks[:start]), " ".join(toks[start:])
     return " ".join(toks), ""
 
 
@@ -580,18 +678,22 @@ _TAIL_OTHER_CODE_RE = re.compile(r"(?:^|\s)(" + "|".join(_STATE_CODES) + r")$", 
 _TAIL_OTHER_NAME_RE = re.compile(r"(" + "|".join(_STATE_NAMES) + r")", re.IGNORECASE)
 
 
+# Words before a number that is not a ZIP or a floor ("ROUTE 10016", "PIER 40", "CR 2 FL 3").
+_NUMBER_AFTER_WORDS = {"ROUTE", "RTE", "RT", "HWY", "HIGHWAY", "CR", "US", "NY", "NYS", "I", "INTERSTATE",
+                       "BOX", "PO", "LOT", "PIER", "EXIT", "COUNTY", "STATE", "AVENUE", "AVE", "BEACH"}
 _NY_ZIP_RE = re.compile(r"1[0-4]\d{3}|0639\d|00501|00544")
 _CITY_DIGITS_RE = re.compile(r"(?<=[A-Z])\d+$")
 
 
 def _zip_in_street(street: str) -> tuple[str, str, str]:
     """'E 29TH ST 10016 316' -> ('E 29TH ST', '10016', '316'): a ZIP code after the
-    street name, maybe with a unit number after it. Only directly after a street
-    suffix or direction, and with at most 2 words after it."""
+    street name, maybe with a unit number after it ("E 29TH SR 10016 306": also
+    after a mistyped suffix). Not after a route word ("ROUTE 10016"), and with at
+    most 2 words after it."""
     toks = street.split()
     for i in range(1, len(toks)):
-        if (_NY_ZIP_RE.fullmatch(toks[i]) and (toks[i - 1] in SUFFIXES or toks[i - 1] in DIRECTIONS)
-                and len(toks) - i - 1 <= 2):
+        if (_NY_ZIP_RE.fullmatch(toks[i]) and i >= 2 and toks[i - 1] not in _NUMBER_AFTER_WORDS
+                and not toks[i - 1].isdigit() and len(toks) - i - 1 <= 2):
             return " ".join(toks[:i]), toks[i], " ".join(toks[i + 1:])
     return street, "", ""
 
@@ -602,7 +704,18 @@ def _city_text(city: str, a: "Address") -> str:
     fixed = " ".join(_CITY_DIGITS_RE.sub("", w) for w in c.split())
     if fixed != c:
         a.remarks.append(f"numbers left out of the city: {c}")
+        a.doubts.append(f"numbers left out of the city: {c}")
     return fixed
+
+
+def _unit_with_remark(text, a: Address) -> str:
+    """The unit in USPS form. Words that are not a unit go in the remarks."""
+    unit, dropped, unsure = unit_parts(text)
+    if dropped:
+        a.remarks.append(f"left out of the apartment: {dropped}")
+    if unsure:
+        a.doubts.append(unsure)
+    return unit
 
 
 def from_parts(house=None, street=None, unit=None, city=None, zip=None, state=None) -> Address:
@@ -612,7 +725,8 @@ def from_parts(house=None, street=None, unit=None, city=None, zip=None, state=No
     number, the number is moved to the house field.
     """
     a = Address(house=_drop_ordinals(_clean(_no_float_zero(house))),
-                zip=str(zip or "").strip(), state=_clean(state), unit=usps_unit(unit))
+                zip=str(zip or "").strip(), state=_clean(state))
+    a.unit = _unit_with_remark(unit, a)
     a.city = _city_text(city, a)
     a.po_box = bool(PO_BOX_RE.match(_clean(street))) or bool(PO_BOX_RE.match(_clean(house)))
     street = str(street or "")
@@ -629,7 +743,8 @@ def from_parts(house=None, street=None, unit=None, city=None, zip=None, state=No
         if k:
             a.remarks.append(f"text before the house number left out: {' '.join(toks[:k])}")
             street = " ".join(toks[k:])
-    st, unit_from_street = split_unit(street)
+    st, unit_from_street = split_unit_text(street)
+    unit_from_street = _unit_with_remark(unit_from_street, a)
     st, zip_in_street, unit_after_zip = _zip_in_street(st)
     if zip_in_street:
         if not a.zip:
@@ -654,7 +769,8 @@ _US_MAP = {
     "StreetNamePreDirectional": "street", "StreetNamePreModifier": "street",
     "StreetNamePreType": "street", "StreetName": "street", "StreetNamePostType": "street",
     "StreetNamePostDirectional": "street", "StreetNamePostModifier": "street",
-    "OccupancyIdentifier": "unit", "SubaddressIdentifier": "unit",
+    "OccupancyType": "unit", "OccupancyIdentifier": "unit",
+    "SubaddressType": "unit", "SubaddressIdentifier": "unit",
     "PlaceName": "city", "StateName": "state", "ZipCode": "zip",
 }
 
@@ -762,26 +878,26 @@ def parse_full(text: str | None) -> Address:
             remark = f"text before the house number left out: {' '.join(toks[:k])}"
     if k:
         a = parse_full(" ".join(toks[k:]) + sep + rest)
-        if lead_unit:
-            a.unit = " ".join(x for x in (lead_unit, a.unit) if x)
+        if lead_unit and a.unit:
+            # "APT 8G 300 E 10TH ST AVE D 8G": the two parts are read together.
+            a.unit, _, unsure = unit_parts(f"{lead_unit} {a.unit}")
+            if unsure:
+                a.doubts = [unsure]
+        elif lead_unit:
+            a.unit = lead_unit
         if remark:
             a.remarks.insert(0, remark)
         return a
     by_commas = _parse_commas(raw)
     if by_commas is not None:
         return by_commas
+    # Word by word, in the order of the text: "2 FL 373" stays in its order,
+    # also when the parser gives one label to words that are not side by side.
     parts: dict[str, list[str]] = {}
-    try:
-        tagged, _ = usaddress.tag(raw)
-        for label, value in tagged.items():
-            dest = _US_MAP.get(label)
-            if dest:
-                parts.setdefault(dest, []).append(value)
-    except usaddress.RepeatedLabelError as e:
-        for value, label in e.parsed_string:
-            dest = _US_MAP.get(label)
-            if dest:
-                parts.setdefault(dest, []).append(value)
+    for value, label in usaddress.parse(raw):
+        dest = _US_MAP.get(label)
+        if dest:
+            parts.setdefault(dest, []).append(value.strip(","))
     a = from_parts(
         house=_drop_ordinals(" ".join(parts.get("house", []))).replace(" ", ""),
         street=" ".join(parts.get("street", [])),
