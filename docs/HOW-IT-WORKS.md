@@ -5,8 +5,17 @@ Back to the [README](../README.md).
 
 ## What "VALID" means
 
-VALID means that the address is in the official New York State address point
-data (NYS SAM). VALID does not mean that USPS can deliver mail to the address.
+VALID ("Matched, format only") means that the address is in the official New
+York State address point data (NYS SAM), and only the format changed: capital
+letters, short forms (St, Ave) and the apartment format (FL 2). The house
+number, street, city and ZIP are the same as in your file. If the city or ZIP
+was added or changed, or the street name is an alias, the result is FIXED
+("Corrected") and the details column tells what changed. If the city in your
+file is a different place from the city of the ZIP, the result is REVIEW,
+because the city or the ZIP can be wrong. A borough name in New York City
+("Queens" for JAMAICA), or a town, village or hamlet in that ZIP ("Cheektowaga"
+or "Brighton" for a Buffalo or Rochester ZIP), is the same place: FIXED.
+VALID does not mean that USPS can deliver mail to the address.
 The tool does not check apartment or unit numbers. It copies them to the output.
 
 ## How the tool decides
