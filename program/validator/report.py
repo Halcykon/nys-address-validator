@@ -420,7 +420,7 @@ def _data_sheets(wb, data: pd.DataFrame, groups: dict[str, str], headers: dict |
     n_sheets = max(1, math.ceil(len(data) / per))
     cols = [str(c) for c in data.columns]
     L = {c: get_column_letter(i + 1) for i, c in enumerate(cols)}
-    widths = {O.DECISION: 24, O.ORIGINAL: 42, O.CORRECTED: 42, O.WHAT_COL: 30, O.DETAILS: 45,
+    widths = {O.DECISION: 24, O.ORIGINAL: 42, O.CORRECTED: 42, O.WHAT_COL: 30, O.DETAILS: 45, O.LEFTOVER: 24,
               O.PICK: 42, "val_street_line": 28, "val_city": 16, "val_zip": 8, "val_state": 8,
               O.HOUSEHOLD[0]: 14, O.HOUSEHOLD[1]: 12, O.HOUSEHOLD[2]: 12}
     sheets = []

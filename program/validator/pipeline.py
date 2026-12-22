@@ -7,7 +7,7 @@ import pandas as pd
 
 from .classify import EMPTY, FIXED, NOT_FOUND, OUT_OF_STATE, PO_BOX, REVIEW, VALID, Result, split_not_found
 from .choices import line_with_unit
-from .normalize import Address, from_parts, parse_full, street_display, unit_label, usps_unit, zip_note
+from .normalize import Address, city_key, from_parts, parse_full, zip_key, street_display, unit_label, usps_unit, zip_note
 from .router import borough_for
 from .statewide_duckdb import StatewideMatcher
 from .usps import CITY_OTHER_PLACE, city_change, town_problem
@@ -85,12 +85,57 @@ def row_address(row, m: dict) -> Address:
 
     if m.get("full"):
         a = parse_full(val("full"))
+        if _cell_parse_lost_text(a, city, zip_):
+            # Frank's files: the address cell has only the street line, and the city and
+            # ZIP are in their own columns. The parser read part of the cell as a city
+            # ("100 STATE ST APT 3" -> city "APT 3") or the ZIP as an apartment. That text
+            # would be lost: read the cell as a street line instead.
+            a = from_parts(street=val("full"), unit=val("unit"), city=city, zip=zip_, state=state)
+            a.raw = " ".join(str(x) for x in (val("full"), val("unit")) if str(x).strip())
+            return a
         # Split columns (when also mapped) win over what the parser found.
         for f, v in (("unit", val("unit")), ("city", city), ("zip", zip_), ("state", state)):
             if v != "" and str(v).strip():
                 setattr(a, f, str(v))
+        a.raw = " ".join(str(x) for x in (val("full"), val("unit")) if str(x).strip())
         return a
-    return from_parts(val("house"), val("street"), val("unit"), city, zip_, state)
+    a = from_parts(val("house"), val("street"), val("unit"), city, zip_, state)
+    a.raw = " ".join(str(x) for x in (val("house"), val("street"), val("unit")) if str(x).strip())
+    return a
+
+
+def _cell_parse_lost_text(a: Address, city, zip_) -> bool:
+    """True if the City or ZIP column would replace text that the parser found in the
+    address cell, and that text is not the same city or ZIP (so it would be lost)."""
+    col_city, col_zip = city_key(city), zip_key(zip_)
+    if not (col_city or col_zip):
+        return False
+    if a.city and col_city and city_key(a.city) != col_city:
+        return True
+    if a.city and not col_city:
+        return True
+    unit_words = usps_unit(a.unit).replace("#", " ").split()
+    return bool(col_zip) and col_zip in unit_words
+
+
+def row_unit(r: Result, a: Address) -> str:
+    """The apartment of the output. An address found in messy text has the apartment
+    found there; the parser's reading of that text is not used."""
+    if r.found_in_text:
+        return usps_unit(r.unit)
+    return usps_unit(" ".join(x for x in (a.unit, r.unit) if x))
+
+
+def unused_text(r: Result, a: Address) -> str:
+    """Text of the address cell that is not in the output address (never dropped silently)."""
+    if r.found_in_text:
+        return r.leftover
+    left = []
+    for x in a.remarks:
+        for head in ("text before the house number left out: ", "left out of the apartment: "):
+            if x.startswith(head):
+                left.append(x[len(head):])
+    return " ".join(left)
 
 
 def input_line(row, m: dict) -> str:
@@ -112,7 +157,8 @@ def input_line(row, m: dict) -> str:
 
 def _cols(r: Result, a: Address, raw: str = "") -> dict:
     b = r.best
-    unit = usps_unit(" ".join(x for x in (a.unit, r.unit) if x))
+    unit = row_unit(r, a)
+    remarks = [] if r.found_in_text else a.remarks
     d = {
         "status": r.status,
         "confidence": r.confidence,
@@ -130,7 +176,8 @@ def _cols(r: Result, a: Address, raw: str = "") -> dict:
         "bbl": (b.extra.get("bbl", "") if b else ""),
         "bin": (b.extra.get("bin", "") if b else ""),
         "source": r.source,
-        "reason": "; ".join(dict.fromkeys(x for x in (*r.reason.split("; "), *a.remarks, zip_note(a.zip)) if x)),
+        "reason": "; ".join(dict.fromkeys(x for x in (*r.reason.split("; "), *remarks, zip_note(a.zip)) if x)),
+        "unused_text": unused_text(r, a),
     }
     if b and unit:
         d["std_address"] = d["std_address"].replace(",", f" {unit_label(unit)},", 1)
@@ -197,7 +244,7 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
             results[i] = Result(PO_BOX, 0, None, [], "",
                                 "PO Box: the reference data has street addresses only, not checked")
             continue
-        if not (a.house or a.street):
+        if not (a.house or a.street or re.search(r"[A-Za-z0-9]", a.raw)):
             results[i] = Result(EMPTY, 0, None, [], "", "no address in this row")
             continue
         if nyc is not None:
@@ -220,9 +267,9 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
     for r, a in zip(results, addrs):
         # The apartment or the city text is not clear ("2 FL 373", "C/O BRC F",
         # "NEW410", "# 2 # 7"): a person checks it.
-        doubts = list(a.doubts)
+        doubts = [] if r.found_in_text else list(a.doubts)
         # Frank, 2026-12-22: an address has at most one "#". More: a person checks it.
-        unit = usps_unit(" ".join(x for x in (a.unit, r.unit) if x))
+        unit = row_unit(r, a)
         if unit.count("#") > 1:
             doubts.append(f"more than one # in the apartment: {unit}")
         if r.status in (VALID, FIXED) and r.best and doubts:

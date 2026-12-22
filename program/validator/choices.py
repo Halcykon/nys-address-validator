@@ -134,6 +134,9 @@ GROUPS = [
      "No street with a similar spelling, but one that sounds the same. Check these with care."),
     ("Several possible matches",
      "Two or more matches are almost equally good, so Match 1 can be wrong. Check these with care."),
+    ("Extra text in the address",
+     "The real address was found in the text, but other text is left over (see val_text_not_used): "
+     "a code, an apartment, or a note. Check these with care."),
     ("Only the ZIP code differs",
      "The street and house number match. The ZIP code in your file is different."),
     ("Street name corrected",
@@ -147,7 +150,7 @@ GROUPS = [
 
 # Groups where a wrong pick changes the place (house, street or town), or where Match 1 is a
 # guess (several matches). The app warns on these and always asks before a bulk choice.
-RISKY_GROUPS = {name: help_ for name, help_ in GROUPS[:4]}
+RISKY_GROUPS = {name: help_ for name, help_ in GROUPS[:5]}
 
 
 def problem_group(reason: pd.Series) -> pd.Series:
@@ -161,7 +164,9 @@ def problem_group(reason: pd.Series) -> pd.Series:
         why.eq("house number changed") | r.str.contains(r"house \S+ ->"),
         why.isin(HOLDS),
         r.str.contains("(sounds like)", regex=False),
-        why.eq("several close matches"),
+        why.eq("several close matches") | why.str.startswith("more than one real address"),
+        why.str.startswith("text not used") | why.str.startswith("two numbers before the street") | why.str.startswith("house number read in another way")
+        | why.str.startswith("street found by a close spelling"),
         zip_ & ~street & ~city,
         street,
         city,

@@ -375,6 +375,7 @@ class Address:
     po_box: bool = False   # a PO Box, not a street address
     remarks: list[str] = field(default_factory=list)   # shown to the user in "details"
     doubts: list[str] = field(default_factory=list)    # a person must check the row (REVIEW)
+    raw: str = ""          # the address text as typed (house, street and unit), for find_in_text
 
     @property
     def out_of_state(self) -> bool:
@@ -399,7 +400,8 @@ class Address:
 
 
 def _unit_id(tok: str) -> bool:
-    return bool(_UNIT_ID_RE.fullmatch(tok))
+    # 6 or more digits is a phone number or a code, not an apartment ("4738468214").
+    return bool(_UNIT_ID_RE.fullmatch(tok)) and sum(ch.isdigit() for ch in tok) <= 5
 
 
 def _unit_tokens(text: str) -> list[str]:
@@ -460,6 +462,8 @@ def unit_parts(text: str | None) -> tuple[str, str, str]:
         return "", "", ""
     dropped: list[str] = []
     unsure: list[str] = []
+    # "APT 5 5": the same unit number typed two times in a row is one number.
+    toks = [t for k, t in enumerate(toks) if not (k and t == toks[k - 1] and _unit_id(t) and not t.isalpha())]
     # "APT 8G ... D 8G": the same unit number two times. The words between are not the unit.
     for k, t in enumerate(toks):
         if _unit_id(t) and not t.isalpha() and t in toks[k + 1:]:
@@ -947,8 +951,21 @@ def parse_full(text: str | None) -> Address:
     # Word by word, in the order of the text: "2 FL 373" stays in its order,
     # also when the parser gives one label to words that are not side by side.
     parts: dict[str, list[str]] = {}
-    for value, label in usaddress.parse(raw):
+    labeled = usaddress.parse(raw)
+    if len(labeled) > 1 and labeled[0][1] in ("SubaddressIdentifier", "OccupancyIdentifier") and \
+            labeled[1][1] == "AddressNumber" and re.fullmatch(r"\d+", labeled[0][0].strip(",")):
+        # "1012 1012 FLATBUSH AVE", "706 1525 WALTON AVE": a bare number before the house
+        # number is not surely an apartment. Keep both numbers in front; the matcher reads
+        # them (two_numbers, find_in_text) and the reference data decides.
+        labeled[0] = (labeled[0][0], "AddressNumber")
+    for value, label in labeled:
         dest = _US_MAP.get(label)
+        if not dest and "house" in parts and value.strip(",.#- "):
+            # Words the parser gives no address part ("Recipient", "BuildingName"):
+            # "27 PENINSULA BLVD 2ND FL DO NOT USE". They go with the apartment text, so
+            # unit_parts keeps a real unit and tells which words were left out. Before,
+            # they were lost without a note.
+            dest = "unit"
         if dest:
             parts.setdefault(dest, []).append(value.strip(","))
     # "242 QUAKER ST LOWER REAR WALLKILL NY": the parser puts the position words
@@ -960,9 +977,17 @@ def parse_full(text: str | None) -> Address:
     if k and " ".join(city).upper() not in _known_cities():
         parts.setdefault("unit", []).extend(city[:k])
         parts["city"] = city[k:]
+    house_parts = _drop_ordinals(" ".join(parts.get("house", []))).split()
+    street_parts = parts.get("street", [])
+    if len(house_parts) > 1 and sum(bool(re.fullmatch(r"\d+", h)) for h in house_parts) > 1:
+        # "8 8 S ALLEN ST", "01 20 CLINTWOOD DR": two numbers typed apart are not one
+        # house number (88, 120). The first stays the house number; the matcher reads the
+        # others (two_numbers, find_in_text) and the reference data decides.
+        street_parts = house_parts[1:] + street_parts
+        house_parts = house_parts[:1]
     a = from_parts(
-        house=_drop_ordinals(" ".join(parts.get("house", []))).replace(" ", ""),
-        street=" ".join(parts.get("street", [])),
+        house="".join(house_parts),
+        street=" ".join(street_parts),
         unit=" ".join(parts.get("unit", [])),
         city=" ".join(parts.get("city", [])),
         zip=" ".join(parts.get("zip", [])),

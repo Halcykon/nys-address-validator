@@ -37,6 +37,7 @@ _HELD_LOW = (HOLD_STREET_EXISTS, HOLD_OTHER_TOWN, HOLD_NO_CITY, HOLD_ZIP_HAS_STR
 from .normalize import (DIRECTIONS, SUFFIXES, UNIT_WEAK, Address, _unit_id, city_key, house_key, route_parts,
                         same_spelling, street_base, street_canon, street_display, street_key, street_squash,
                         street_squash_long, usps_unit)
+from . import find_in_text as fit
 from .nyc_pad import PadIndex
 from .router import borough_for
 
@@ -215,6 +216,11 @@ LEAD_QUEENS = "Queens house"       # "37 15 81 ST": house 37-15 typed with a spa
 NOTE_TWO_NUMBERS = "two numbers before the street"
 _NUM_RE = re.compile(r"\d+[A-Z]?")
 _HOUSE_NUM_RE = re.compile(r"\d+[A-Z]?(?:-\d+[A-Z]?)?")  # also a Queens house number: 37-15
+
+
+def fit_words(a: Address, h) -> list[str]:
+    """The typed words of the street of a find_in_text hit."""
+    return fit.tokens(a.raw)[h.s:h.end]
 
 
 def two_numbers(a: Address) -> tuple[str, str, str] | None:
@@ -569,10 +575,19 @@ class StatewideMatcher:
         out = self._match_once(addrs, progress)
         # Two numbers before the street ("3B 512 W 143RD ST 3B", "706 1520 WALTON AVE"):
         # if the address is not found as typed, try the other readings.
+        # A real address in the text ("12207 349 STATE ST", "349 349 STATE ST"): see
+        # find_in_text. The sure ones are used first, so the slower two-numbers pass
+        # below does not run for them.
+        found = self._find_in_text(addrs, out)
+        self._use_found(addrs, out, found, only_sure=True)
         two = {i: tn for i, a in enumerate(addrs)
                if out[i].status not in (VALID, FIXED) and (tn := two_numbers(a))}
-        if not two:
-            return out
+        if two:
+            self._two_numbers_pass(addrs, out, two)
+        self._use_found(addrs, out, found, only_sure=False)
+        return out
+
+    def _two_numbers_pass(self, addrs: list[Address], out: list[Result], two: dict) -> None:
         jobs: list[tuple[int, str, Address]] = []
         for i, (first, second, rest) in two.items():
             a = addrs[i]
@@ -590,7 +605,88 @@ class StatewideMatcher:
                 found[i][kind] = r
         for i, hits in found.items():
             out[i] = self._two_numbers_result(addrs[i], two[i], hits)
-        return out
+
+    def _find_in_text(self, addrs: list[Address], out: list[Result]) -> dict[int, "fit.Found"]:
+        """Rows not matched as typed: the real house numbers and streets in their text."""
+        todo = []
+        for i, a in enumerate(addrs):
+            if out[i].status in (VALID, FIXED) or not a.raw:
+                continue
+            toks = fit.tokens(a.raw)
+            keys = fit.candidate_keys(toks)
+            if keys:
+                z = a.zip_key if a.zip_key in self.zip_streets else ""
+                todo.append((i, toks, keys, z, a.city_key))
+        found: dict[int, fit.Found] = {}
+        if not todo:
+            return found
+        recs = fit.lookup(self.con, [(i, keys, z, c) for i, _, keys, z, c in todo])
+        for i, toks, _, z, c in todo:
+            if i not in recs:
+                continue
+            pool = self.zip_streets.get(z) or set(self.by_city.get(c, ()))
+            pool_id = ("fit", z, c)
+            hits = fit.find(toks, recs[i], lambda sk: self._other_spellings(sk, pool, pool_id))
+            if hits:
+                found[i] = fit.judge(toks, hits, addrs[i].zip_key, addrs[i].city)
+        return found
+
+    def _use_found(self, addrs: list[Address], out: list[Result], found: dict, only_sure: bool) -> None:
+        """Use what find_in_text found.
+
+        Corrected only if the text has one exact house and street and nothing else is
+        left over. A row that is in REVIEW from the first pass changes to a Review from
+        the text only if the first pass changed the house number, or both found the same
+        address (the text then shows what was left over).
+        """
+        for i, f in found.items():
+            old = out[i]
+            if old.status in (VALID, FIXED) or (only_sure and not f.sure):
+                continue
+            h0 = f.hits[0]
+            same = h0.score >= 0.98 and old.best and old.best.ident == (h0.rec[0], h0.rec[2], h0.rec[4])
+            house_changed = old.best is not None and not old.best.house_exact
+            if old.status == REVIEW and not f.sure and not house_changed and (
+                    not same or old.reason.startswith(NOTE_TWO_NUMBERS)):
+                continue  # the first pass knows more (an apartment typed first, a typo)
+            out[i] = self._found_result(addrs[i], f, old)
+
+    @staticmethod
+    def _found_result(a: Address, f: "fit.Found", old: Result) -> Result:
+        cands = []
+        for h in f.hits:
+            house, _, street, city, z, county, lat, lon = h.rec
+            changes = [fit.NOTE_FOUND]
+            if h.guess:
+                changes.append(f"house number {h.guess} read as '{house}'")
+            elif h.score < 0.98:
+                changes.append(f"{fit.NOTE_CLOSE} ('{' '.join(fit_words(a, h))}' -> '{street}')")
+            if z != a.zip_key:
+                changes.append(f"ZIP {a.zip_key} -> {z}" if a.zip_key else f"ZIP added: {z}")
+            cands.append(Candidate(round(h.score, 3), house, street, city, z, county, lat, lon, changes,
+                                   house_exact=True))
+        notes = []
+        if f.repeat:
+            notes.append(f"{fit.NOTE_REPEAT}: {' '.join(f.repeat)}")
+        best = cands[0]
+        if f.sure:
+            reason = "; ".join([*best.changes, *notes])
+            return Result(FIXED, best.score, best, [best], SOURCE, reason, unit=f.unit,
+                          found_in_text=True)
+        if len(f.hits) > 1:
+            why = fit.NOTE_SEVERAL
+        elif f.leftover:
+            why = f"{fit.NOTE_UNUSED} '{f.leftover}'"
+        elif f.hits[0].guess:
+            why = fit.NOTE_QUEENS
+        else:
+            why = fit.NOTE_CLOSE
+        # Matches from the first pass (if any) come after the ones found in the text.
+        seen = {c.ident for c in cands}
+        cands += [c for c in old.candidates if c.ident not in seen]
+        return Result(REVIEW, min(best.score, 0.9), best, cands[:3], SOURCE,
+                      f"{why}: " + "; ".join([*best.changes, *notes]), unit=f.unit,
+                      found_in_text=True, leftover=f.leftover)
 
     @staticmethod
     def _two_numbers_result(a: Address, nums: tuple[str, str, str], hits: dict[str, Result]) -> Result:

@@ -238,6 +238,7 @@ def load_job(job: Job) -> None:
     st.session_state.pop("review_name", None)
     st.session_state.pop("xlsx", None)
     st.session_state.pop("csv", None)
+    st.session_state.pop("check_csv", None)
     st.session_state.undo = []
     st.session_state.in_cols = getattr(job, "in_cols", [])
     st.session_state.save_path = SAVES / f"{getattr(job, 'fingerprint', job.id)}.csv"
@@ -676,6 +677,7 @@ def changed(n: int, msg: str = "") -> None:
     st.session_state.result = res
     st.session_state.pop("xlsx", None)
     st.session_state.pop("csv", None)
+    st.session_state.pop("check_csv", None)
     path = st.session_state.get("save_path")
     if path is not None:
         try:
@@ -1122,6 +1124,7 @@ def store_choice(lay: list[dict] | None = None) -> None:
     save_output_choice(layout_key, choice)
     st.session_state.pop("xlsx", None)
     st.session_state.pop("csv", None)
+    st.session_state.pop("check_csv", None)
 
 
 def _new_layout_editor(lay: list[dict]) -> None:
@@ -1269,11 +1272,25 @@ if save_folder:
         st.rerun()
     s2.caption(f"File: `{name_}` in `{save_folder}`. Click again after you make choices, "
                "so the saved file has them.")
-c1, c2 = st.columns(2)
+c1, c2, c3 = st.columns(3)
 
 
 def make_csv() -> bytes:
     return output_table(res, **opts).to_csv(index=False).encode("utf-8-sig")
+
+
+# Rows that are not OK to mail: a person checks them, or cleans them in Excel and runs
+# the fixed file again (join on the ID). Frank, 2026-12-22.
+OK_STATUS = ["VALID", "FIXED", "KEPT", "OUT_OF_STATE"]
+
+
+def make_check_csv() -> bytes:
+    part = res[~res["status"].isin(OK_STATUS)]
+    return output_table(part, **opts).to_csv(index=False).encode("utf-8-sig")
+
+
+CHECK_HELP = ("Only the rows that are not OK to mail, with all columns and the column "
+              "val_text_not_used. Clean them in Excel, then validate the fixed file again.")
 
 
 def make_xlsx() -> bytes:
@@ -1286,6 +1303,8 @@ def make_xlsx() -> bytes:
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 if HAS_KEYS:
     c1.download_button("Download CSV", make_csv, "validated_addresses.csv", "text/csv")
+    c3.download_button("Download rows to check (CSV)", make_check_csv, "rows_to_check.csv", "text/csv",
+                       help=CHECK_HELP)
     c2.download_button("Download Excel report", make_xlsx, "validated_addresses.xlsx", XLSX_MIME,
                        help="Big files take some time to make.")
     c2.caption("Sheet 1 tells how to read the file. Sheet 2 is the dashboard. Sheet 3 has the data.")
@@ -1293,6 +1312,10 @@ else:
     if "csv" not in st.session_state:
         st.session_state.csv = make_csv()
     c1.download_button("Download CSV", st.session_state.csv, "validated_addresses.csv", "text/csv")
+    if "check_csv" not in st.session_state:
+        st.session_state.check_csv = make_check_csv()
+    c3.download_button("Download rows to check (CSV)", st.session_state.check_csv, "rows_to_check.csv",
+                       "text/csv", help=CHECK_HELP)
     if "xlsx" not in st.session_state:
         if c2.button("Prepare Excel report (README, Dashboard, Data)"):
             with st.spinner(f"Making the Excel report for {len(res):,} rows ..."):

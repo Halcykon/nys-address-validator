@@ -45,9 +45,9 @@ def test_output_columns_in_the_agreed_order(res):
     assert "letter_id" in src and "house_number" in src
     assert cols[:len(src)] == src
     k = len(src)
-    assert cols[k:k + 6] == [O.DECISION, O.ORIGINAL, O.CORRECTED, O.WHAT_COL, O.DETAILS, O.PICK]
-    assert cols[k + 6:k + 14] == O.PARTS + O.HOUSEHOLD
-    assert cols[k + 14:k + 18] == ["val_status_code"] + O.MATCHES
+    assert cols[k:k + 7] == [O.DECISION, O.ORIGINAL, O.CORRECTED, O.WHAT_COL, O.DETAILS, O.LEFTOVER, O.PICK]
+    assert cols[k + 7:k + 15] == O.PARTS + O.HOUSEHOLD
+    assert cols[k + 15:k + 19] == ["val_status_code"] + O.MATCHES
     assert not [c for c in cols if c.startswith("src_")]
     assert len(out) == len(r) and list(out.index) == list(r.index)
     assert set(out[O.DECISION]) <= set(O.DECISIONS)
