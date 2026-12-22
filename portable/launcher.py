@@ -26,6 +26,7 @@ import collections
 import json
 import os
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -128,6 +129,31 @@ class JobError(Exception):
 
 
 # ---------------------------------------------------------------- helpers
+
+def https_context() -> ssl.SSLContext:
+    """The normal certificate check, without the extra strict rules.
+
+    Python 3.13 and later add strict rules (VERIFY_X509_STRICT) to the
+    certificate check. Many work networks check HTTPS traffic with their own
+    certificate, and that certificate often does not obey the strict rules
+    (for example "Missing Authority Key Identifier"). Browsers accept these
+    certificates. This context still checks the certificate and the server
+    name, and it trusts the same certificates as Windows.
+    """
+    ctx = ssl.create_default_context()
+    ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
+    return ctx
+
+
+def use_https_context() -> None:
+    """Make all downloads in this program use https_context() (and the proxy settings)."""
+    urllib.request.install_opener(
+        urllib.request.build_opener(urllib.request.HTTPSHandler(context=https_context())))
+
+
+use_https_context()
+
+
 def app_requirements(req_file: Path) -> list[str]:
     """The package lines from requirements.txt, without the developer-only ones."""
     out = []
