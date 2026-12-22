@@ -192,10 +192,15 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
             r.status = split_not_found(r.reason)
     for r, a in zip(results, addrs):
         # The apartment or the city text is not clear ("2 FL 373", "C/O BRC F",
-        # "NEW410"): a person checks it.
-        if r.status in (VALID, FIXED) and r.best and a.doubts:
+        # "NEW410", "# 2 # 7"): a person checks it.
+        doubts = list(a.doubts)
+        # Frank, 2026-12-22: an address has at most one "#". More: a person checks it.
+        unit = usps_unit(" ".join(x for x in (a.unit, r.unit) if x))
+        if unit.count("#") > 1:
+            doubts.append(f"more than one # in the apartment: {unit}")
+        if r.status in (VALID, FIXED) and r.best and doubts:
             r.status = REVIEW
-            r.reason = "; ".join(x for x in (r.reason, *a.doubts) if x)
+            r.reason = "; ".join(x for x in (r.reason, *doubts) if x)
             if r.best not in r.candidates:
                 r.candidates = [r.best, *r.candidates]
         # The town of the match is not a USPS town for its ZIP: a person checks it.

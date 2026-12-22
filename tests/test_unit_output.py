@@ -163,6 +163,9 @@ FRANK_1222_CASES = [
     ("29 East 29th sr 10016 306 New York NY", "FIXED", "29 E 29TH ST # 306, NEW YORK NY 10016", ""),
     ("29 East 29th sr 10016 306, New York NY", "FIXED", "29 E 29TH ST # 306, NEW YORK NY 10016", ""),
     ("12 Pitt street, new410", "REVIEW", "", "numbers left out of the city: NEW410"),
+    # At most one "#" in an address (Frank, 2026-12-22).
+    ("12 Pitt street #2 #7, New York NY 10002", "REVIEW", "", "more than one # in the apartment: # 2 # 7"),
+    ("12 Pitt street #2, New York NY 10002", "VALID", "12 PITT ST # 2, NEW YORK NY 10002", ""),
 ]
 
 
