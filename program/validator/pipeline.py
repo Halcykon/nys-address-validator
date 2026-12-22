@@ -6,6 +6,7 @@ import re
 import pandas as pd
 
 from .classify import EMPTY, FIXED, NOT_FOUND, OUT_OF_STATE, PO_BOX, REVIEW, VALID, Result, split_not_found
+from .choices import line_with_unit
 from .normalize import Address, from_parts, parse_full, street_display, unit_label, usps_unit, zip_note
 from .router import borough_for
 from .statewide_duckdb import StatewideMatcher
@@ -134,7 +135,9 @@ def _cols(r: Result, a: Address, raw: str = "") -> dict:
     if b and unit:
         d["std_address"] = d["std_address"].replace(",", f" {unit_label(unit)},", 1)
     for k in range(3):
-        d[f"option_{k + 1}"] = r.candidates[k].line() if k < len(r.candidates) and r.status == "REVIEW" else ""
+        # With the apartment, so the user sees the whole address (Frank, 2026-12-22).
+        d[f"option_{k + 1}"] = (line_with_unit(r.candidates[k].line(), unit)
+                                if k < len(r.candidates) and r.status == "REVIEW" else "")
     return d
 
 

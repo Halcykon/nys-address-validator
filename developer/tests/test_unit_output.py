@@ -218,7 +218,7 @@ def test_cut_off_street_type_goes_to_review(nyc_matcher):
     assert res.status.iloc[0] == "REVIEW", res.reason.iloc[0]
     assert "BO27E read as street type BO + apartment 27E" in res.reason.iloc[0]
     assert res.std_unit.iloc[0] == "# 27E"
-    assert res.option_1.iloc[0] == "12 PITT STREET, NEW YORK NY 10002"
+    assert res.option_1.iloc[0] == "12 PITT STREET # 27E, NEW YORK NY 10002"  # Match 1 shows the apartment
 
 
 def test_position_words_stay_as_typed(nyc_matcher):
@@ -234,3 +234,64 @@ def test_position_words_stay_as_typed(nyc_matcher):
     # A town whose name starts with such a word keeps it.
     a = parse_full("10 Main St Upper Jay NY 12987")
     assert (a.city, a.unit) == ("UPPER JAY", "")
+
+
+# Frank, 2026-12-22: the apartment was missing from "Best match" (Match 1-3).
+# House numbers made up. (input, apartment, Match 1 in the output file or "" if not REVIEW)
+APT_IN_MATCH_REFERENCE = [
+    ("WATER STREET", "NEW YORK", "10002", range(100, 700)),
+    ("ADAM CLAYTON POWELL JR BOULEVARD", "NEW YORK", "10027", range(2000, 2400)),
+    ("BROADWAY", "NEW YORK", "10012", range(400, 700)),
+    ("STATE STREET", "ALBANY", "12207", range(1, 500)),
+    ("STATE ROUTE 9W", "ALBANY", "12207", range(1, 500)),
+]
+
+
+@pytest.fixture(scope="module")
+def apt_matcher(tmp_path_factory):
+    d = tmp_path_factory.mktemp("apt_in_match")
+    rows = ["AddressNumber,CompleteStreetName,ZipCode,ZipName,CountyName,Latitude,Longitude"]
+    for street, city, z, houses in APT_IN_MATCH_REFERENCE:
+        rows.extend(f"{h},{street},{z},{city},,40.7,-73.9" for h in houses)
+    (d / "ref.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_reference.py"), str(d / "ref.csv"),
+                        "--out", str(d / "ref.duckdb")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    m = StatewideMatcher(d / "ref.duckdb")
+    yield m
+    m.con.close()
+
+
+def test_apartment_is_in_every_match_and_never_lost(apt_matcher):
+    cases = [
+        ("242 waterstreet 1a, manhattan 10002", "# 1A", ""),
+        ("2100 adam clayton powell 5h, New York NY 10027", "# 5H", ""),
+        ("447 broadway 2 fl 373, New York NY 10012", "FL 2 # 373", "447 BROADWAY FL 2 # 373, NEW YORK NY 10012"),
+        ("349 State 5h, Albany NY 12207", "# 5H", "349 STATE ST # 5H, ALBANY NY 12207"),
+        # Not an apartment: part of the street name, or only a number.
+        ("12 route 9w, Albany NY 12207", "", None),
+        ("12 state 12, Albany NY 12207", "", None),
+    ]
+    res = validate(pd.DataFrame({"a": [c[0] for c in cases]}), {"full": "a"}, apt_matcher)
+    out = O.build_output(res)
+    for i, (line, unit, match1) in enumerate(cases):
+        assert res.std_unit.iloc[i] == unit, (line, res.std_unit.iloc[i], res.reason.iloc[i])
+        if match1 is not None:
+            assert out[O.MATCHES[0]].iloc[i] == match1, (line, out[O.MATCHES[0]].iloc[i])
+        if res.status.iloc[i] == "REVIEW" and unit:
+            assert res.option_1.iloc[i] == res.std_address.iloc[i], line
+
+
+def test_accepting_a_match_writes_the_apartment_once(apt_matcher):
+    from validator.choices import apply_choice
+    from validator.review_store import restore
+    res = validate(pd.DataFrame({"a": ["447 broadway 2 fl 373, New York NY 10012"]}), {"full": "a"}, apt_matcher)
+    want = "447 BROADWAY FL 2 # 373, NEW YORK NY 10012"
+    done = res.copy()
+    assert apply_choice(done, [0], "Match 1") == 1
+    assert done.std_address.iloc[0] == want and done.std_street.iloc[0] == "BROADWAY"
+    # A choice saved by an older version (match line without the apartment) still loads.
+    old = pd.DataFrame({"row": [0], "choose": ["Match 1"], "line": ["447 BROADWAY, NEW YORK NY 10012"]})
+    again = res.copy()
+    assert restore(again, old) == (1, 0)
+    assert again.std_address.iloc[0] == want

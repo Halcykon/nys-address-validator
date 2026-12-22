@@ -17,7 +17,7 @@ import re
 
 import pandas as pd
 
-from .choices import LINE_RE, problem_group
+from .choices import LINE_RE, line_without_unit, problem_group
 from .normalize import DIRECTIONS, SUFFIXES, unit_label
 from .usps import usps_city
 
@@ -134,12 +134,12 @@ def usps_line(house: str, street: str, unit: str, city: str, zip_: str) -> str:
     return f"{line1}, {usps_city(city, zip_)} NY {zip_}".strip()
 
 
-def usps_option(line: str) -> str:
-    """A match line '334 STATE STREET, ALBANY NY 12207' in USPS style."""
-    m = re.match(LINE_RE, str(line or ""))
+def usps_option(line: str, unit: str = "") -> str:
+    """A match line '334 STATE STREET # 5H, ALBANY NY 12207' in USPS style, with the apartment."""
+    m = re.match(LINE_RE, line_without_unit(line, unit))
     if not m:
         return str(line or "")
-    return usps_line(m.group(1), m.group(2), "", m.group(3).strip(), m.group(4))
+    return usps_line(m.group(1), m.group(2), unit, m.group(3).strip(), m.group(4))
 
 
 # ---------------------------------------------------------------- the table
@@ -224,7 +224,9 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
     out[TECH["status"]] = status
     # The 3 matches are technical columns: the dropdown in val_pick_a_match shows them.
     for k, col in enumerate(MATCHES, 1):
-        out[col] = get(f"option_{k}").map(usps_option).where(review, "")
+        unit = get("std_unit").fillna("").astype(str)
+        out[col] = pd.Series([usps_option(ln, u) for ln, u in zip(get(f"option_{k}").fillna("").astype(str), unit)],
+                             index=idx).where(review, "")
     for c in ["confidence", "review_problem", "choose", "county", "latitude", "longitude",
               "bbl", "bin", "source", "source_file"]:
         if c == "review_problem":

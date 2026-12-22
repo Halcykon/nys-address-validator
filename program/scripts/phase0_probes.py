@@ -54,6 +54,7 @@ import pandas as pd  # noqa: E402
 from rapidfuzz import fuzz, process  # noqa: E402
 from rapidfuzz.distance import JaroWinkler  # noqa: E402
 
+from validator.choices import line_without_unit  # noqa: E402
 from validator.classify import AUTO_FIX_MIN, FIXED, VALID  # noqa: E402
 from validator.normalize import (DIRECTIONS, SUFFIXES, WORD_ORDINALS, _clean, city_key,  # noqa: E402
                                  house_key, route_parts, same_spelling, street_base, street_key, zip_key)
@@ -573,6 +574,7 @@ def sample_addresses(m: StatewideMatcher, rng: random.Random, n: int, log=print)
 
 
 def option_is(option: str, c: dict) -> bool:
+    option = line_without_unit(option, c.get("std_unit") or "")  # the match lines carry the apartment
     head, _, tail = (option or "").partition(",")
     parts = head.split(" ", 1)
     return (len(parts) == 2 and parts[0] == c["true_house"] and street_key(parts[1]) == c["true_key"]

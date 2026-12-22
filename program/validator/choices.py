@@ -29,6 +29,26 @@ CHANGE_KINDS = {
 }
 
 
+def line_without_unit(line: str, unit: str) -> str:
+    """'447 BROADWAY FL 2 # 373, NEW YORK NY 10012' -> '447 BROADWAY, NEW YORK NY 10012'."""
+    line = str(line or "")
+    label = unit_label(unit) if unit else ""
+    head, sep, tail = line.partition(",")
+    if label and sep and head.endswith(f" {label}"):
+        return head[: -len(label) - 1] + sep + tail
+    return line
+
+
+def line_with_unit(line: str, unit: str) -> str:
+    """A match line with the row's apartment, written as in std_address.
+
+    The apartment comes from the input, so it is the same for every match.
+    A line that has the apartment already is not changed.
+    """
+    line = line_without_unit(line, unit)
+    return line.replace(",", f" {unit_label(unit)},", 1) if unit and line else line
+
+
 def apply_choice(res: pd.DataFrame, idx, choice: str) -> int:
     """Apply one choice to the rows idx of res (in place). Returns rows changed."""
     idx = pd.Index(idx)
@@ -37,18 +57,19 @@ def apply_choice(res: pd.DataFrame, idx, choice: str) -> int:
         return 0
     if choice.startswith("Match"):
         col = f"option_{choice[-1]}"
-        lines = res.loc[idx, col].fillna("").astype(str)
+        units = (res.loc[idx, "std_unit"].fillna("").astype(str)
+                 if "std_unit" in res else pd.Series("", index=idx))
+        # The match lines show the apartment (since 2026-12-22); older saved lines do not.
+        lines = pd.Series([line_without_unit(ln, u) for ln, u in
+                           zip(res.loc[idx, col].fillna("").astype(str), units)], index=idx, dtype=str)
         parts = lines.str.extract(LINE_RE)
         ok = parts[0].notna().to_numpy()
-        idx, lines, parts = idx[ok], lines[ok], parts[ok]
+        idx, lines, parts, units = idx[ok], lines[ok], parts[ok], units[ok]
         if not len(idx):
             return 0
         res.loc[idx, ["std_house", "std_street", "std_city", "std_zip"]] = parts.to_numpy()
         res.loc[idx, "std_state"] = "NY"
-        units = (res.loc[idx, "std_unit"].fillna("").astype(str).tolist()
-                 if "std_unit" in res else [""] * len(idx))
-        res.loc[idx, "std_address"] = [ln.replace(",", f" {unit_label(u)},", 1) if u else ln
-                                       for ln, u in zip(lines.tolist(), units)]
+        res.loc[idx, "std_address"] = [line_with_unit(ln, u) for ln, u in zip(lines.tolist(), units.tolist())]
         res.loc[idx, "status"] = "FIXED"
         res.loc[idx, "reason"] = f"chosen by user ({choice})"
     elif choice == "Keep as entered":

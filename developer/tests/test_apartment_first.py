@@ -77,7 +77,9 @@ def test_both_numbers_are_houses_review_with_both(matcher):
     """12 and 42 Myrtle Ave both exist: the tool must not choose."""
     r = run(matcher, "12 42 Myrtle Ave 12, Hempstead NY 11550").iloc[0]
     assert r.status == "REVIEW"
-    assert {r.option_1.split(",")[0], r.option_2.split(",")[0]} == {"42 MYRTLE AVENUE", "12 MYRTLE AVENUE"}
+    # The matches show the apartment too (PR 32).
+    assert {r.option_1.split(",")[0], r.option_2.split(",")[0]} == {"42 MYRTLE AVENUE # 12",
+                                                                     "12 MYRTLE AVENUE # 12"}
 
 
 def test_queens_house_typed_with_a_space_is_not_an_apartment(matcher):
