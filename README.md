@@ -329,6 +329,24 @@ the last word only if the rest is a real street of the ZIP or city. So
 `AVENUE B`, `STATE ROUTE 9`, and `FRONT ST` stay complete. The tool does
 not check that the unit exists.
 
+### The corrected address in USPS form
+
+The corrected address follows USPS Publication 28:
+
+| Part | Rule | Example |
+|---|---|---|
+| Street name | As the reference data writes it. Only the common suffixes and directions are short | `ROCKY GLEN`, `W 42ND ST` |
+| City in New York City | The USPS city for the ZIP code, not the borough | `NEW YORK` (Manhattan), `JAMAICA`, `FLUSHING` (Queens) |
+| City spelling | The USPS spelling | `LEROY` becomes `LE ROY` |
+
+If the town of the match is not a town that USPS uses for its ZIP code
+(for example `POMONA 10931`, USPS: `HILLBURN`), the result is REVIEW
+("2 CHECK BEFORE MAILING"). The NYS data can have the town or the ZIP
+wrong, so a person must check it.
+
+A NYC PAD record with no ZIP code or with ZIP 10000 (Central Park) is not
+a mailing address. The tool does not use it for "1 OK TO MAIL".
+
 ### Step 2c: Another spelling of the same street name
 
 If the street key is not a street of the ZIP or city, the tool compares
@@ -651,6 +669,7 @@ validator/normalize.py       Parse and normalize addresses (USPS abbreviations)
 validator/router.py          NYC borough or not
 validator/statewide_duckdb.py  Exact and fuzzy match against DuckDB
 validator/nyc_pad.py         NYC PAD aliases and house-number ranges
+validator/usps.py            USPS tables: NYC city names, city spellings
 validator/nyc_geosupport.py  Optional Geosupport path
 validator/classify.py        Scores -> status rules
 validator/pipeline.py        Column mapping and output table

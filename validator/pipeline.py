@@ -5,10 +5,11 @@ import re
 
 import pandas as pd
 
-from .classify import EMPTY, NOT_FOUND, OUT_OF_STATE, PO_BOX, Result, split_not_found
+from .classify import EMPTY, FIXED, NOT_FOUND, OUT_OF_STATE, PO_BOX, REVIEW, VALID, Result, split_not_found
 from .normalize import Address, from_parts, parse_full, street_display, unit_label, usps_unit, zip_note
 from .router import borough_for
 from .statewide_duckdb import StatewideMatcher
+from .usps import town_problem
 
 FIELDS = ["full", "house", "street", "unit", "city", "state", "zip", "csz"]
 
@@ -189,6 +190,14 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
     for r in results:
         if r.status == NOT_FOUND:
             r.status = split_not_found(r.reason)
+        # The town of the match is not a USPS town for its ZIP: a person checks it.
+        if r.status in (VALID, FIXED) and r.best:
+            why = town_problem(r.best.city, r.best.zip)
+            if why:
+                r.status = REVIEW
+                r.reason = "; ".join(x for x in (r.reason, why) if x)
+                if r.best not in r.candidates:
+                    r.candidates = [r.best, *r.candidates]
 
     say("Making the results table")
     build = step(0.95, 1.0)

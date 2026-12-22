@@ -19,6 +19,7 @@ import pandas as pd
 
 from .choices import LINE_RE, problem_group
 from .normalize import DIRECTIONS, SUFFIXES, unit_label
+from .usps import usps_city
 
 # ---------------------------------------------------------------- decisions
 OK, CHECK, NO = "1 OK TO MAIL", "2 CHECK BEFORE MAILING", "3 DO NOT MAIL"
@@ -130,7 +131,7 @@ def usps_line(house: str, street: str, unit: str, city: str, zip_: str) -> str:
     line1 = " ".join(x for x in (str(house or "").strip(), usps_street(street)) if x)
     if unit:
         line1 = f"{line1} {unit_label(unit)}"
-    return f"{line1}, {str(city or '').upper()} NY {zip_}".strip()
+    return f"{line1}, {usps_city(city, zip_)} NY {zip_}".strip()
 
 
 def usps_option(line: str) -> str:
@@ -198,7 +199,8 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
         [" ".join(x for x in (h.strip(), usps_street(s)) if x) for h, s in
          zip(get("std_house"), get("std_street"))], index=idx).where(has_match, "")
     out["val_apt_unit"] = get("std_unit").map(lambda u: unit_label(u) if u else "").where(has_match, "")
-    out["val_city"] = get("std_city").str.upper().where(has_match, "")
+    out["val_city"] = pd.Series([usps_city(c, z) for c, z in zip(get("std_city"), get("std_zip"))],
+                                index=idx).where(has_match, "")
     out["val_state"] = pd.Series("NY", index=idx).where(has_match, "")
     out["val_zip"] = get("std_zip").where(has_match, "")
 
