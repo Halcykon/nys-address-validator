@@ -4,6 +4,7 @@ Start:  streamlit run program/app.py   (or double-click "1 Start Validator.bat")
 """
 from __future__ import annotations
 
+import html
 import inspect
 import io
 import json
@@ -571,7 +572,7 @@ def why_panel(r: pd.DataFrame, status: str) -> None:
         ex = rows[["input_address", fix_col, "reason"]].head(5)
         if not ex[fix_col].fillna("").astype(str).str.strip().any():
             ex = ex.drop(columns=fix_col)  # no corrected address for these rows
-        right.dataframe(with_search(ex, "input_address", ex["input_address"]),
+        right.dataframe(faded(with_search(ex, "input_address", ex["input_address"])),
                         hide_index=True, use_container_width=True,
                         column_config={"input_address": LABELS["input_address"], SEARCH_COL: SEARCH_CONFIG,
                                        fix_col: "Best match" if status == "REVIEW" else "Corrected address",
@@ -616,16 +617,29 @@ LABELS = {
 
 # A small search icon next to the address as entered: one click opens a Google
 # search for that one address in a new browser tab. Nothing is sent without a click.
+# In a table the icon is a gray text 🔍 (the "\ufe0e" asks for the black-and-white form):
+# a table draws a color emoji link blurred when the mouse is on it.
 SEARCH_COL = "🔍"
 SEARCH_HELP = "Search Google for the address as entered (opens a new tab)"
-SEARCH_CONFIG = st.column_config.LinkColumn(SEARCH_COL, display_text="🔍", width="small",
+SEARCH_CONFIG = st.column_config.LinkColumn(SEARCH_COL, display_text="🔍\ufe0e", width="small",
                                             help=SEARCH_HELP)
+SEARCH_FADED = "color: rgba(49, 51, 63, 0.45)"  # the gray of the table headers
+FADE_UP_TO = 2000  # rows; a styled table is slow to send for very many rows
 
 
 def search_icon(address) -> str:
-    """Markdown: a 🔍 link to a Google search for address ("" if it is empty)."""
+    """Markdown: a 🔍 link to a Google search for address ("" if it is empty).
+    It is gray and faded until the mouse is on it (CSS for a.gsearch, below)."""
     url = search_url(address)
-    return f' [🔍]({url} "Search Google for this address")' if url else ""
+    return (f' <a class="gsearch" href="{html.escape(url)}" target="_blank" rel="noopener" '
+            f'title="Search Google for this address">🔍</a>') if url else ""
+
+
+def faded(df: pd.DataFrame):
+    """df with a gray 🔍 column, as a Styler (the plain df for very many rows)."""
+    if SEARCH_COL not in df.columns or len(df) > FADE_UP_TO:
+        return df
+    return df.style.map(lambda _: SEARCH_FADED, subset=[SEARCH_COL])
 
 
 def with_search(df: pd.DataFrame, after: str, address: pd.Series) -> pd.DataFrame:
@@ -730,6 +744,11 @@ st.markdown("""<style>
 .st-key-kb-choices button { justify-content: flex-start; text-align: left; }
 .st-key-kb-choices button > div, .st-key-kb-choices span[data-has-shortcut] {
     width: 100%; justify-content: flex-start; }
+/* Search icon: gray and faded; full color when the mouse is on it. No underline. */
+a.gsearch { filter: grayscale(1); opacity: .45; text-decoration: none !important;
+    transition: filter .15s, opacity .15s; }
+a.gsearch:hover, a.gsearch:focus { filter: none; opacity: 1; }
+h3:has(a.gsearch) [data-testid="stHeaderActionElements"] { display: none; }
 .st-key-kb-help p::before { content: "?"; display: inline-block; min-width: 1.8rem; margin-right: .6rem;
     text-align: center; font-weight: 600; border: 1px solid currentColor; border-radius: 4px;
     padding: 0 .3rem; opacity: .8; }
@@ -845,7 +864,8 @@ def review_panel(keys_on: bool) -> None:
         left, right = st.columns(2)
         with left:
             st.caption("Address as entered")
-            st.markdown(f"### {row['input_address'] or '(empty)'}{search_icon(row['input_address'])}")
+            st.markdown(f"### {html.escape(row['input_address'] or '(empty)')}"
+                        f"{search_icon(row['input_address'])}", unsafe_allow_html=True)
             group = problem_group(pd.Series([row["reason"]])).iloc[0]
             if row["status"] == "REVIEW" and group in RISKY_GROUPS:
                 st.warning(f"**{group}.** {RISKY_GROUPS[group]}", icon="⚠️")
@@ -931,7 +951,7 @@ def confirm_bulk(name: str, idx: list, choice: str) -> None:
     cols = {"Address as entered": ex["input_address"]}
     if choice == "Match 1":
         cols["Match 1 (the new address)"] = ex["option_1"]
-    st.dataframe(with_search(pd.DataFrame(cols), "Address as entered", ex["input_address"]),
+    st.dataframe(faded(with_search(pd.DataFrame(cols), "Address as entered", ex["input_address"])),
                  hide_index=True, width="stretch",
                  column_config={k: st.column_config.TextColumn(k, width="large") for k in cols}
                  | {SEARCH_COL: SEARCH_CONFIG})
@@ -986,7 +1006,10 @@ with tab_bulk:
                 h1.caption(help_)
                 h2.metric("Rows", f"{len(rows):,}")
                 ex = rows.iloc[0]
-                st.markdown(f"Example: {ex['input_address']}{search_icon(ex['input_address'])} → {highlight(ex['option_1'], ex['input_address'])}")
+                st.markdown(f"Example: {html.escape(str(ex['input_address']))}"
+                            f"{search_icon(ex['input_address'])} → "
+                            f"{highlight(html.escape(str(ex['option_1'])), ex['input_address'])}",
+                            unsafe_allow_html=True)
                 risky = name in RISKY_GROUPS
                 if risky:
                     st.caption("⚠️ Check these with care. We suggest **Review these** (one by one).")
@@ -1005,8 +1028,8 @@ with tab_bulk:
                     st.rerun()
                 with st.expander("See the first rows of this group"):
                     first = rows.head(50)
-                    st.dataframe(with_search(first[["confidence", "input_address", "option_1", "reason"]],
-                                             "input_address", first["input_address"]),
+                    st.dataframe(faded(with_search(first[["confidence", "input_address", "option_1", "reason"]],
+                                                   "input_address", first["input_address"])),
                                  use_container_width=True, hide_index=True,
                                  column_config={k: LABELS[k] for k in ["input_address", "option_1", "reason"]}
                                  | {"confidence": st.column_config.ProgressColumn(
@@ -1174,7 +1197,7 @@ with tab_all:
                "The choice is saved at once. The other columns are read-only. The columns are in the "
                "same order, with the same names, as in the output file.")
     st.data_editor(
-        table,
+        faded(table),
         width="stretch",
         hide_index=True,
         disabled=[c for c in table.columns if c != EDIT_COL],
