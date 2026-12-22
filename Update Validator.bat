@@ -21,7 +21,7 @@ if not defined PY (
 REM A folder from an older ZIP does not have the update program yet: get it first.
 if not exist "scripts\update_tool.py" (
   echo Getting the update program from GitHub...
-  %PY% -c "import urllib.request as u; u.urlretrieve('https://raw.githubusercontent.com/Halcykon/nys-address-validator/main/scripts/update_tool.py', r'scripts\update_tool.py')"
+  %PY% -c "import ssl, urllib.request as u; c = ssl.create_default_context(); c.verify_flags &= ~getattr(ssl, 'VERIFY_X509_STRICT', 0); open(r'scripts\update_tool.py', 'wb').write(u.urlopen('https://raw.githubusercontent.com/Halcykon/nys-address-validator/main/scripts/update_tool.py', context=c, timeout=120).read())"
   if errorlevel 1 (
     echo ERROR: Cannot reach GitHub. Check the internet connection.
     pause
