@@ -6,6 +6,11 @@ ny_zip_cities.json: for each New York ZIP code, the city names that USPS
 accepts (the first is the USPS preferred name). From a copy of the USPS city
 list (zipcodes package, December 2026). See town_problem().
 
+ny_zip_places.json: for each New York ZIP code, the town, village and hamlet
+names of its addresses in the NYS Address Points file that USPS does not list
+for the ZIP ("CHEEKTOWAGA", "BRIGHTON"). Made with
+developer/dev/make_zip_places.py (December 2026). See city_change().
+
 NYC_POSTAL_CITY: the USPS city name for each New York City ZIP code. NYC PAD
 has the borough, but USPS does not use "MANHATTAN" or "QUEENS": Manhattan is
 "NEW YORK", and Queens ZIPs use the post office name ("JAMAICA", "FLUSHING",
@@ -105,6 +110,11 @@ NYC_POSTAL_CITY = {
 
 
 @lru_cache(maxsize=1)
+def _zip_places() -> dict[str, list[str]]:
+    return json.loads((Path(__file__).with_name("ny_zip_places.json")).read_text(encoding="utf-8"))
+
+
+@lru_cache(maxsize=1)
 def _zip_cities() -> dict[str, list[str]]:
     return json.loads((Path(__file__).with_name("ny_zip_cities.json")).read_text(encoding="utf-8"))
 
@@ -120,3 +130,51 @@ def town_problem(city: str, zip_: str) -> str:
     if not names or not c or c in names:
         return ""
     return f"town {c} is not a USPS town for ZIP {zip_} (USPS: {names[0]})"
+
+
+# Names that mean "New York City" or one of its boroughs. Written with a New
+# York City ZIP, they are the same place as the USPS city of that ZIP
+# ("QUEENS" with 11432 is JAMAICA), not a different place.
+NYC_NAMES = {"NEW YORK", "NEW YORK CITY", "NYC", "NY", "MANHATTAN", "BROOKLYN", "BRONX",
+             "THE BRONX", "QUEENS", "STATEN ISLAND", "RICHMOND", "KINGS"} | set(NYC_POSTAL_CITY.values())
+
+# Kinds of city change (see city_change).
+CITY_SAME, CITY_ADDED, CITY_OTHER_NAME, CITY_TYPO, CITY_OTHER_PLACE = (
+    "", "added", "other name", "typo", "other place")
+
+
+def city_change(typed: str, out_city: str, zip_: str) -> tuple[str, str]:
+    """Compare the city in the input file with the city of the output address.
+
+    Returns (kind, text for the reason column):
+    - CITY_SAME: the same city, maybe in other capitals, spaces or short
+      forms ("Mt Vernon" for MOUNT VERNON, "Leroy" for LE ROY). Text is empty.
+    - CITY_ADDED: the input has no city.
+    - CITY_OTHER_NAME: another name of the same place: a name that USPS
+      accepts for the ZIP, a borough name in New York City ("QUEENS"), or a
+      town, village or hamlet in the ZIP ("CHEEKTOWAGA" for BUFFALO).
+    - CITY_TYPO: a spelling error ("ALBNY").
+    - CITY_OTHER_PLACE: a different place from the city of the ZIP
+      ("BUFFALO" with 12207). The city or the ZIP can be wrong.
+    """
+    from rapidfuzz import fuzz
+
+    from .normalize import city_key
+
+    out = usps_city(out_city, zip_)
+    if not out:
+        return CITY_SAME, ""
+    t, o = city_key(typed), city_key(out)
+    if not t:
+        return CITY_ADDED, f"city added: {out}"
+    if t == o or t.replace(" ", "") == o.replace(" ", ""):
+        return CITY_SAME, ""
+    shown = " ".join(str(typed).upper().split())
+    names = {city_key(n) for n in _zip_cities().get(str(zip_ or "").strip(), [])}
+    if t in names or (zip_ in NYC_POSTAL_CITY and t in {city_key(n) for n in NYC_NAMES}):
+        return CITY_OTHER_NAME, f"city '{shown}' -> '{out}' (same place, USPS name)"
+    if t in {city_key(n) for n in _zip_places().get(str(zip_ or "").strip(), [])}:
+        return CITY_OTHER_NAME, f"city '{shown}' -> '{out}' (town in this ZIP, USPS name)"
+    if fuzz.ratio(t, o) >= 80:
+        return CITY_TYPO, f"city '{shown}' -> '{out}' (spelling)"
+    return CITY_OTHER_PLACE, f"city '{shown}' is not the city of ZIP {zip_} ({out}): the city or the ZIP can be wrong"

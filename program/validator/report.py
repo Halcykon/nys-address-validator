@@ -65,6 +65,7 @@ FIX_KINDS_XL = [
     ("ZIP code fixed", ["*ZIP ????? -> *"]),
     ("ZIP code added", ["*ZIP added*"]),
     ("City or town name", ["*city '*"]),
+    ("City added", ["*city added*"]),
     ("House number", ["*house * -> *"]),
     ("Right address picked by a person", ["chosen by user*"]),
 ]
@@ -323,7 +324,7 @@ def _dashboard(ws, s: dict, title_note: str, k: Counter, id_col: str | None = No
 
     before = st("VALID")
     P = lambda x: f'TEXT(IF({T}=0,0,{x}/{T}),"0%")'  # noqa: E731
-    put([None, _c(ws, f'="Before: "&{P(before)}&" of the addresses were correct. Now: "&'
+    put([None, _c(ws, f'="Before: "&{P(before)}&" of the addresses were correct (only the format changed). Now: "&'
                       f'{P(ref["ok"])}&" are OK to mail."', bold=True, size=14)], 24)
     put([])
 

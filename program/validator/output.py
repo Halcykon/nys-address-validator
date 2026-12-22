@@ -25,7 +25,7 @@ from .usps import usps_city
 OK, CHECK, NO = "1 OK TO MAIL", "2 CHECK BEFORE MAILING", "3 DO NOT MAIL"
 # status code -> (what happened, in words; mailing decision)
 WHAT = {
-    "VALID": ("Correct as entered", OK),
+    "VALID": ("Matched, format only", OK),
     "FIXED": ("Corrected by the tool", OK),
     "FIXED_BY_USER": ("Corrected by your choice", OK),
     "KEPT": ("Kept as entered by you", OK),

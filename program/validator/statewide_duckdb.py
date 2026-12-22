@@ -667,7 +667,11 @@ class StatewideMatcher:
             note = f"'{orig}' is an alias of '{canon}'"
             if r.best:
                 r.best.changes.insert(0, note)
-            r.reason = note if r.status == VALID else f"{note}; {r.reason}"
+            # The street name changes: a correction, not only a format change.
+            if r.status == VALID:
+                r.status, r.reason = FIXED, note
+            else:
+                r.reason = f"{note}; {r.reason}"
 
         if self.pad:
             k = 0

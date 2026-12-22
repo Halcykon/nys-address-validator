@@ -10,7 +10,7 @@ CHANGE_NAMES = {
     "street name": "Street name fixed",
     "alias": "Other name of the street",
     "house number": "House number changed",
-    "city": "City or town fixed",
+    "city": "City or town fixed or added",
     "ZIP": "ZIP code fixed or added",
 }
 CHOSEN = "Picked by you"

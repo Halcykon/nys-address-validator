@@ -48,7 +48,7 @@ def test_alias_rewritten(matcher):
     assert matcher.pad is not None
     h = _ref_house("7TH", "10011")
     o = one(matcher, h, "Fashion Ave", "New York", "10011")
-    assert o.status == "VALID"
+    assert o.status == "FIXED"  # the street name changes: not only the format
     assert o.std_street == "7TH AVENUE"
     assert "alias" in o.reason
     assert o.bbl and o.bin

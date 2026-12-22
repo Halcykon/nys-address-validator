@@ -429,8 +429,10 @@ if msg:
 
 # Summary cards.
 HELP = {
-    "VALID": "The address is in the reference data as it is.",
-    "FIXED": "The address is corrected, by the tool or by your choice. The reason column tells what changed.",
+    "VALID": "The address is in the reference data. Only the format changed: capital letters, "
+             "short forms (St, Ave) and the apartment (FL 2). House number, street, city and ZIP stay the same.",
+    "FIXED": "A detail of the address changed: the street, city or ZIP, by the tool or by your choice. "
+             "The details column tells what changed.",
     "KEPT": "You chose to keep the address as entered.",
     "REVIEW": "Possible matches, but you must choose.",
     "HOUSE_NOT_FOUND": "The street exists, but this house number is not in the data. "
@@ -446,7 +448,7 @@ HELP = {
     "REJECTED": "You chose: none of the matches is correct.",
 }
 # The same words as in the output file (column val_what_happened).
-SHORT = {"VALID": "Correct as entered", "FIXED": "Corrected", "KEPT": "Kept by you",
+SHORT = {"VALID": "Matched, format only", "FIXED": "Corrected", "KEPT": "Kept by you",
          "REVIEW": "Needs your choice", "HOUSE_NOT_FOUND": "House number not found",
          "PO_BOX": "PO Box", "OUT_OF_STATE": "Out of state", "NO_SUCH_STREET": "Street not found",
          "INCOMPLETE": "Incomplete", "EMPTY": "No address", "REJECTED": "Rejected by you",
@@ -1179,7 +1181,7 @@ with tab_all:
         "Show these results", present, default=[c_ for c_ in present if c_ != "VALID"],
         key="table_filter",
         format_func=lambda c_: SHORT[c_],  # no counts in the labels: a changed label resets the chip
-        help="By default, all rows are shown except the rows that are correct as entered.")
+        help="By default, all rows are shown except the rows that matched with only a format change.")
     view = res[res.status.isin(show)]
     st.caption(f"{len(view):,} of {len(res):,} rows shown.")
     st.session_state.table_ids = list(view.index)

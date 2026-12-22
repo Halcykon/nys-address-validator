@@ -24,7 +24,7 @@ CHANGE_KINDS = {
     "ZIP": r"ZIP ",
     "street name": r"street '",
     "house number": r"house ",
-    "city": r"city '",
+    "city": r"city '|city added",
     "alias": r"alias",
 }
 

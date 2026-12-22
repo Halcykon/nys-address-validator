@@ -2,8 +2,11 @@
 
 A local tool that checks New York State addresses in CSV files.
 
-- It marks each address **VALID** (the address is in the official data).
-- It fixes typos and format errors when one fix is clear (**FIXED**).
+- It marks each address **VALID** ("Matched, format only") when the address
+  is in the official data and only the format changed (capital letters, short
+  forms, apartment format).
+- It fixes typos and other errors when one fix is clear (**FIXED**,
+  "Corrected"): a street, city or ZIP that changed.
 - It shows up to 3 options when the fix is not clear (**REVIEW**). You choose.
 - It marks a street name that only sounds like a real street ("Lucaut Ln"
   for "Lookout Ln") as **REVIEW**. It never fixes these automatically.

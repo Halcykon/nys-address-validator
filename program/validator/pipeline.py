@@ -10,7 +10,7 @@ from .choices import line_with_unit
 from .normalize import Address, from_parts, parse_full, street_display, unit_label, usps_unit, zip_note
 from .router import borough_for
 from .statewide_duckdb import StatewideMatcher
-from .usps import town_problem
+from .usps import CITY_OTHER_PLACE, city_change, town_problem
 
 FIELDS = ["full", "house", "street", "unit", "city", "state", "zip", "csz"]
 
@@ -141,6 +141,30 @@ def _cols(r: Result, a: Address, raw: str = "") -> dict:
     return d
 
 
+# A city in the file that is a different place from the city of the ZIP
+# ("349 State St, Buffalo 12207": 12207 is ALBANY). True: REVIEW, because the
+# city or the ZIP can be wrong. False: corrected to the city of the ZIP, with a
+# note in the reason column. (Suggested 2026-12-22; Frank can turn it off.)
+CITY_OTHER_PLACE_REVIEW = True
+
+
+def to_review(r: Result, why: str) -> None:
+    """Send a match to REVIEW: a person checks it. The match stays Match 1."""
+    r.status = REVIEW
+    r.reason = "; ".join(x for x in (r.reason, why) if x)
+    if r.best not in r.candidates:
+        r.candidates = [r.best, *r.candidates]
+
+
+def to_fixed(r: Result, note: str) -> None:
+    """Frank, 2026-12-22: VALID ("matched, only format changed") must be true.
+    A city that is added or changed, or a ZIP read from a typo, is a correction."""
+    if r.status == VALID:
+        r.status = FIXED
+        r.reason = r.reason.replace("exact match", "").strip("; ")
+    r.reason = "; ".join(x for x in (note, r.reason) if x)
+
+
 def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
              nyc=None, progress=None, phase=None) -> pd.DataFrame:
     """progress(p) gets 0..1 for the whole run. phase(text) gets the name of
@@ -202,18 +226,22 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
         if unit.count("#") > 1:
             doubts.append(f"more than one # in the apartment: {unit}")
         if r.status in (VALID, FIXED) and r.best and doubts:
-            r.status = REVIEW
-            r.reason = "; ".join(x for x in (r.reason, *doubts) if x)
-            if r.best not in r.candidates:
-                r.candidates = [r.best, *r.candidates]
+            to_review(r, "; ".join(doubts))
+        # A letter in the ZIP was read as a digit ("122O7"): a correction.
+        if r.status == VALID and zip_note(a.zip):
+            to_fixed(r, "")
+        # The city in the file is not the city of the output address.
+        if r.status in (VALID, FIXED) and r.best:
+            kind, note = city_change(a.city, r.best.city, r.best.zip)
+            if kind == CITY_OTHER_PLACE and CITY_OTHER_PLACE_REVIEW:
+                to_review(r, note)
+            elif kind:
+                to_fixed(r, note)
         # The town of the match is not a USPS town for its ZIP: a person checks it.
         if r.status in (VALID, FIXED) and r.best:
             why = town_problem(r.best.city, r.best.zip)
             if why:
-                r.status = REVIEW
-                r.reason = "; ".join(x for x in (r.reason, why) if x)
-                if r.best not in r.candidates:
-                    r.candidates = [r.best, *r.candidates]
+                to_review(r, why)
 
     say("Making the results table")
     build = step(0.95, 1.0)

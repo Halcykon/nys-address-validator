@@ -168,8 +168,8 @@ def test_nearby_zip_needs_the_city(matcher):
 
 
 def test_zip_letter_is_read_and_reported(matcher):
-    o = one(matcher, "3012", "Clinton St", "", "122O7")
-    assert o.status == "VALID" and o.std_zip == "12207"
+    o = one(matcher, "3012", "Clinton St", "Albany", "122O7")
+    assert o.status == "FIXED" and o.std_zip == "12207"  # the ZIP changed: not only the format
     assert "ZIP '122O7' read as 12207" in o.reason
 
 
