@@ -62,6 +62,12 @@ def get_matcher(path: str) -> StatewideMatcher:
 
 
 @st.cache_resource
+def loaded_databases() -> set:
+    """The database files that get_matcher has loaded since the program started."""
+    return set()
+
+
+@st.cache_resource
 def get_nyc():
     return nyc_geosupport.load()
 
@@ -135,13 +141,23 @@ def save_output_choice(key: str, choice: dict) -> None:
 
 
 # ---------------------------------------------------------------- sidebar
+db = DB_MAIN if DB_MAIN.exists() else (DB_SAMPLE if DB_SAMPLE.exists() else None)
+# The first start loads the address database. On a network drive this can take
+# a minute or more. Say so in the main part of the page, so it is not blank.
+first_load = st.empty()
+if db is not None and str(db) not in loaded_databases():
+    first_load.info("⏳ Loading the address database. The first start after you open the "
+                    "validator can take a minute or more, most of all on a network drive. "
+                    "Please wait. Do not close the black window.")
 with st.sidebar:
     st.header("Reference data")
-    db = DB_MAIN if DB_MAIN.exists() else (DB_SAMPLE if DB_SAMPLE.exists() else None)
     if db is None:
         st.error("No address data yet. Double-click \"2 Update.bat\" and choose 2 (see README).")
         st.stop()
     matcher = get_matcher(str(db))
+    loaded_databases().add(str(db))
+first_load.empty()
+with st.sidebar:
     if db == DB_SAMPLE:
         st.warning("Using the SYNTHETIC SAMPLE database. Build the real NYS file for real results.")
     st.caption(f"File: `{db.name}`")
