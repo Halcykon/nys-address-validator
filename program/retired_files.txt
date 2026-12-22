@@ -1,0 +1,29 @@
+# Old files and folders that this version does not use any more.
+# The update program (program/scripts/update_tool.py) deletes them after an
+# update, only if this version does not have them. A folder ends with "/".
+# It never deletes data, python, .venv or other hidden folders. Keep old names here,
+# so that very old copies are cleaned up too.
+
+# Before the "program" folder (December 2026)
+Start Validator.bat
+Update Validator.bat
+Setup and Update.bat
+Make Desktop Shortcut.bat
+Build Reference.bat
+Add NYC PAD.bat
+Run Phase 0 Probes.bat
+Run Large Accuracy Test.bat
+Show Wrong Rows.bat
+app.py
+requirements.txt
+pytest.ini
+HANDOFF.md
+docs/validator.ico
+validator/
+scripts/
+portable/
+sample/
+tests/
+dev/
+# Streamlit settings: now in program/.streamlit
+.streamlit/
