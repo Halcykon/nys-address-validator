@@ -2,9 +2,10 @@
 
 Rules (agreed with the owner, December 2026):
 - One header row. Stable snake_case names. The validator's columns start
-  with "val_". The columns of the input file that are not shown at the front
-  move to the end with the prefix "src_". The ID and other front columns
-  keep their names, so that joins on them keep working.
+  with "val_".
+- The columns of the input file come first, in their order, with their own
+  names (so that joins on the ID keep working). Only a name that is the same
+  as a validator column gets the prefix "src_". (Owner, 2026-12-22.)
 - One output row for each input row, in the same order. Nothing is removed.
 - Addresses in USPS Publication 28 style: capital letters, standard short
   forms (ST, AVE, N), ordinals (42ND), unit on line 2 (APT 3).
@@ -81,17 +82,17 @@ INTERNAL = {"status", "confidence", "input_address", "std_house", "std_street", 
 FRONT, PICKG, PARTSG, HOUSEG, YOURS, TECHG, SRC = (
     "Mailing decision and address", "Pick a match", "Corrected address parts",
     "Same address", "Your columns", "Technical", "Source file")
-GROUP_COLOR = {FRONT: "1F4E79", PICKG: "C55A11", PARTSG: "117A65", HOUSEG: "6C3483",
-               YOURS: "44546A", TECHG: "7F7F7F", SRC: "BFBFBF"}
+GROUP_COLOR = {SRC: "BFBFBF", FRONT: "1F4E79", PICKG: "C55A11", PARTSG: "117A65",
+               HOUSEG: "6C3483", YOURS: "44546A", TECHG: "7F7F7F"}
 GROUP_HELP = {
     FRONT: "The mailing decision, your ID columns, and the original and corrected address.",
     PICKG: "For rows that need a choice: a dropdown (Excel) with the 3 possible addresses.",
     PARTSG: "The corrected address in separate parts (USPS style). Only for OK TO MAIL rows.",
     HOUSEG: "Rows that go to the same address, and possible duplicates.",
-    YOURS: "Your columns that you selected to keep after the validator's columns.",
+    YOURS: "Your columns that you selected to keep after the validator's columns.",  # not used now
     TECHG: "Codes and details for filters, checks, and maps, and the 3 possible addresses "
            "(val_match_1 to val_match_3) that the dropdown shows.",
-    SRC: "All other columns of your input file, with no change, with the prefix src_.",
+    SRC: "All the columns of your input file, first, in their order, with no change.",
 }
 
 
@@ -104,7 +105,7 @@ GROUP_SHORT = {
     HOUSEG: "Rows that go to the same address.",
     YOURS: "Your columns.",
     TECHG: "Details. Click - above the column to hide.",
-    SRC: "The other columns from your file.",
+    SRC: "The columns from your file.",
 }
 
 
@@ -157,8 +158,8 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
                  run_date: str = "") -> pd.DataFrame:
     """The output table from the app's result table (internal names).
 
-    first: input columns shown right after the mailing decision (ID, name).
-    near: input columns shown after the validator's main columns (source row).
+    The columns of the input file come first, in their order (source_names).
+    first, near: older options; the input columns are always first now.
     """
     n = len(res)
     idx = res.index
@@ -176,14 +177,9 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
     has_match = ok & ~kept
 
     out = pd.DataFrame(index=idx)
+    for c, name in source_names(res.columns).items():
+        out[name] = res[c]
     out[DECISION] = decision
-    ours = {DECISION, ORIGINAL, CORRECTED, WHAT_COL, DETAILS, PICK, ID_REPEAT, RUN_DATE,
-            *MATCHES, *PARTS, *HOUSEHOLD, *TECH.values()}
-    ok_col = lambda c: c in res and c not in INTERNAL and str(c).lower() not in ours  # noqa: E731
-    first = [c for c in (first or []) if ok_col(c)]
-    near = [c for c in (near or []) if ok_col(c) and c not in first]
-    for c in first:
-        out[c] = res[c]
     original = get("input_address")
     corrected = pd.Series(
         [usps_line(h, s, u, c, z) if m else ""
@@ -219,8 +215,6 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
     else:
         out[HOUSEHOLD[2]] = ""
 
-    for c in near:
-        out[c] = res[c]
     out[TECH["status"]] = status
     # The 3 matches are technical columns: the dropdown in val_pick_a_match shows them.
     for k, col in enumerate(MATCHES, 1):
@@ -239,23 +233,44 @@ def build_output(res: pd.DataFrame, *, id_col: str | None = None, name_col: str 
         rep = ids.map(ids.value_counts()).where(ids != "", 0)
         out[ID_REPEAT] = rep.astype(int)
     out[RUN_DATE] = run_date
-    taken = {c.lower() for c in out.columns}
-    for c in res.columns:
-        if c in INTERNAL or c in first or c in near:
-            continue
-        name, k = f"src_{c}", 2
-        while name.lower() in taken:
-            name, k = f"src_{c}_{k}", k + 1
-        taken.add(name.lower())
-        out[name] = res[c]
     return out
 
 
-def column_groups(cols: list[str], first: list[str], near: list[str]) -> dict[str, str]:
-    """Column name -> group name (for the header colors and the README)."""
+OURS = {DECISION, ORIGINAL, CORRECTED, WHAT_COL, DETAILS, PICK, ID_REPEAT, RUN_DATE,
+        *MATCHES, *PARTS, *HOUSEHOLD, *TECH.values()}
+
+
+def source_names(columns) -> dict:
+    """Input column -> its name in the output, in the order of the input file.
+    The name stays the same; only a name that a validator column uses gets "src_"."""
+    out = {}
+    taken = {c.lower() for c in OURS}
+    for c in columns:
+        if c in INTERNAL:
+            continue
+        name, k = str(c), 2
+        if name.lower() in taken:
+            name = f"src_{c}"
+            while name.lower() in taken:
+                name, k = f"src_{c}_{k}", k + 1
+        taken.add(name.lower())
+        out[c] = name
+    return out
+
+
+def column_groups(cols: list[str], first: list[str], near: list[str],
+                  source=None) -> dict[str, str]:
+    """Column name -> group name (for the header colors and the README).
+    source: the output names of the input columns (else: the columns before
+    the mailing decision)."""
+    if source is None:
+        source = cols[:cols.index(DECISION)] if DECISION in cols else []
+    source = set(source)
     g = {}
     for c in cols:
-        if c in (DECISION, ORIGINAL, CORRECTED, WHAT_COL, DETAILS) or c in first:
+        if c in source:
+            g[c] = SRC
+        elif c in (DECISION, ORIGINAL, CORRECTED, WHAT_COL, DETAILS):
             g[c] = FRONT
         elif c == PICK:
             g[c] = PICKG
@@ -263,10 +278,6 @@ def column_groups(cols: list[str], first: list[str], near: list[str]) -> dict[st
             g[c] = PARTSG
         elif c in HOUSEHOLD:
             g[c] = HOUSEG
-        elif c in near:
-            g[c] = YOURS
-        elif c.startswith("src_"):
-            g[c] = SRC
         else:
             g[c] = TECHG
     return g
@@ -277,7 +288,32 @@ def column_groups(cols: list[str], first: list[str], near: list[str]) -> dict[st
 # A layout is a list of {"col": output name, "header": name to write, "show": bool}
 # in the order of the file. The CSV, the Excel Data sheet, and the app's table use it.
 def default_layout(cols: list[str], groups: dict[str, str]) -> list[dict]:
-    return [{"col": c, "header": c, "show": groups.get(c) not in (TECHG, SRC)} for c in cols]
+    return [{"col": c, "header": c, "show": groups.get(c) != TECHG} for c in cols]
+
+
+# 2: the columns of the input file first (2026-12-22). A saved layout of an older
+# version gets the new standard order, with the names and checkboxes it had.
+LAYOUT_VERSION = 2
+
+
+def upgrade_layout(cols: list[str], groups: dict[str, str], saved) -> list[dict]:
+    """An older saved layout in the new standard order. The names that the user typed
+    and the show/hide choices are kept. An input column that was at the end
+    ("src_X") is now "X", at the front, and shown."""
+    have = set(cols)
+    old = {}
+    for d in saved or []:
+        if not isinstance(d, dict) or not d.get("col"):
+            continue
+        col, moved = str(d["col"]), False
+        if col not in have and col.startswith("src_") and col[4:] in have:
+            col, moved = col[4:], True
+        header = str(d.get("header") or "").strip()
+        if header in ("", str(d["col"])):
+            header = col
+        old.setdefault(col, {"col": col, "header": header,
+                             "show": True if moved else bool(d.get("show", True))})
+    return [old.get(d["col"], d) for d in default_layout(cols, groups)]
 
 
 def merge_layout(cols: list[str], groups: dict[str, str], saved) -> list[dict]:
@@ -300,6 +336,29 @@ def merge_layout(cols: list[str], groups: dict[str, str], saved) -> list[dict]:
         out.insert(len(out) if prev is None else prev + 1, d)
         seen.add(d["col"])
     return out
+
+
+def apply_layout_edits(layout: list[dict], edited_rows) -> tuple[list[dict], bool]:
+    """The layout with the edits of the column editor (st.data_editor "edited_rows":
+    row position -> {column label: new value}). Returns (new layout, moved), where
+    moved is True if a position number changed (then the editor must show the new order)."""
+    lay = [dict(d) for d in layout]
+    moves = []
+    for pos, ch in sorted((edited_rows or {}).items(), key=lambda x: int(x[0])):
+        if not 0 <= int(pos) < len(lay) or not isinstance(ch, dict):
+            continue
+        d = lay[int(pos)]
+        if "Name in the output file" in ch:
+            d["header"] = str(ch["Name in the output file"] or "").strip() or d["col"]
+        if "Show in the table" in ch:
+            d["show"] = bool(ch["Show in the table"])
+        if ch.get("Position") is not None and int(ch["Position"]) != int(pos) + 1:
+            moves.append((d["col"], int(ch["Position"])))
+    for col, to in moves:
+        i = next(k for k, x in enumerate(lay) if x["col"] == col)
+        d = lay.pop(i)
+        lay.insert(max(0, min(to - 1, len(lay))), d)
+    return lay, bool(moves)
 
 
 def layout_headers(layout: list[dict], reserved=()) -> dict[str, str]:

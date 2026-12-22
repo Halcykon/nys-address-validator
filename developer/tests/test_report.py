@@ -41,12 +41,14 @@ def test_output_columns_in_the_agreed_order(res):
     out = output_table(r, id_col="letter_id", name_col="person_name",
                        first=["letter_id", "person_name"], near=["id"])
     cols = list(out.columns)
-    assert cols[:8] == [O.DECISION, "letter_id", "person_name", O.ORIGINAL, O.CORRECTED,
-                        O.WHAT_COL, O.DETAILS, O.PICK]
-    assert cols[8:16] == O.PARTS + O.HOUSEHOLD
-    assert cols[16:21] == ["id", "val_status_code"] + O.MATCHES
-    assert [c for c in cols if c.startswith("src_")] == [
-        "src_house_number", "src_street", "src_apt", "src_city", "src_zip"]
+    src = [c for c in r.columns if c not in O.INTERNAL]  # the input columns, in their order
+    assert "letter_id" in src and "house_number" in src
+    assert cols[:len(src)] == src
+    k = len(src)
+    assert cols[k:k + 6] == [O.DECISION, O.ORIGINAL, O.CORRECTED, O.WHAT_COL, O.DETAILS, O.PICK]
+    assert cols[k + 6:k + 14] == O.PARTS + O.HOUSEHOLD
+    assert cols[k + 14:k + 18] == ["val_status_code"] + O.MATCHES
+    assert not [c for c in cols if c.startswith("src_")]
     assert len(out) == len(r) and list(out.index) == list(r.index)
     assert set(out[O.DECISION]) <= set(O.DECISIONS)
     ok = out[O.DECISION] == O.OK
@@ -77,7 +79,7 @@ def test_same_address_and_duplicate_ids():
     assert list(out[O.HOUSEHOLD[2]]) == ["YES", "YES", "NO", ""]
     assert out[O.HOUSEHOLD[0]].iloc[0] == out[O.HOUSEHOLD[0]].iloc[2] != ""
     assert list(out[O.ID_REPEAT]) == [2, 2, 0, 1]
-    assert "src_name" in out  # not selected: moved to the end with the prefix
+    assert list(out.columns)[:3] == ["id", "name", O.DECISION]  # the input columns first
 
 
 def test_report_has_3_sheets_and_formulas_that_count_the_data(res):
@@ -93,7 +95,8 @@ def test_report_has_3_sheets_and_formulas_that_count_the_data(res):
     assert any("COUNTA('Data'!" in f for f in formulas)
     data = wb["Data"]
     head = [c.value for c in data[1]]
-    assert head[:5] == [O.DECISION, "id", O.ORIGINAL, O.CORRECTED, O.WHAT_COL]
+    src = [c for c in r.columns if c not in O.INTERNAL]
+    assert head[:len(src) + 4] == src + [O.DECISION, O.ORIGINAL, O.CORRECTED, O.WHAT_COL]
     assert data.max_row == len(r) + 1
     from openpyxl.utils import get_column_letter as gl
     m1, m3 = gl(head.index("val_match_1") + 1), gl(head.index("val_match_3") + 1)

@@ -206,8 +206,10 @@ def load_job(job: Job) -> None:
     res = job.result.copy()
     st.session_state.result = res
     st.session_state.res_ver = st.session_state.get("res_ver", 0) + 1
-    for k in ("layout", "layout_ver", "out_id", "out_name"):  # a new file: its own saved columns
+    for k in ("layout", "out_id", "out_name"):  # a new file: its own saved columns
         st.session_state.pop(k, None)
+    # A fresh column editor (a new key, so no edits of the last file are in it).
+    st.session_state.layout_ver = st.session_state.get("layout_ver", 0) + 1
     st.session_state.secs = job.elapsed
     st.session_state.run_names = job.names
     st.session_state.save_name = job.saved_to.name if job.saved_to else output_name(job.names)
@@ -1074,72 +1076,77 @@ def _standard_table() -> pd.DataFrame:
 
 std_out = _standard_table()
 std_cols = [str(c) for c in std_out.columns]
-std_groups = out_cols.column_groups(std_cols, first, near)
-layout = out_cols.merge_layout(std_cols, std_groups,
-                               st.session_state.get("layout", saved.get("layout")))
+std_groups = out_cols.column_groups(std_cols, first, near,
+                                    source=out_cols.source_names(res.columns).values())
+# The editor shows base_layout. Edits of names and checkboxes stay in the editor (same
+# key, so a click made while the page reloads is not lost); only a move gives a new editor.
+saved_layout = saved.get("layout")
+if saved_layout and saved.get("layout_version") != out_cols.LAYOUT_VERSION:
+    saved_layout = out_cols.upgrade_layout(std_cols, std_groups, saved_layout)
+base_layout = out_cols.merge_layout(std_cols, std_groups,
+                                    st.session_state.get("layout", saved_layout))
+LAYOUT_ED = f"layout_ed_{st.session_state.get('layout_ver', 0)}"
+layout, _ = out_cols.apply_layout_edits(
+    base_layout, (st.session_state.get(LAYOUT_ED) or {}).get("edited_rows"))
 opts["layout"] = layout
 EDIT_COL = "✏️ Your choice"
 
 
-def store_choice() -> None:
+def store_choice(lay: list[dict] | None = None) -> None:
     """Save the output-column choice for files with the same columns."""
     if not in_cols:
         return
-    lay = st.session_state.get("layout", layout)
+    lay = layout if lay is None else lay
     choice = {"id": _pick_col("out_id", saved.get("id"), out_cols.ID_HINT),
               "name": _pick_col("out_name", saved.get("name"), out_cols.NAME_HINT),
-              "first": first, "near": near, "layout": lay}
+              "first": first, "near": near, "layout": lay,
+              "layout_version": out_cols.LAYOUT_VERSION}
     save_output_choice(layout_key, choice)
     st.session_state.pop("xlsx", None)
     st.session_state.pop("csv", None)
 
 
+def _new_layout_editor(lay: list[dict]) -> None:
+    """Keep this layout and show it in a fresh editor (with no edits in it)."""
+    st.session_state.layout = lay
+    st.session_state.layout_ver = st.session_state.get("layout_ver", 0) + 1
+
+
 def out_changed() -> None:
+    # A new ID or name column changes the rows of the column editor: keep the edits first.
+    _new_layout_editor(layout)
     store_choice()
 
 
 def layout_changed() -> None:
     """Apply the edits of the column table: a new position, a new name, show or hide."""
-    ed = st.session_state.get(f"layout_ed_{st.session_state.get('layout_ver', 0)}", {})
-    lay = [dict(d) for d in layout]
-    moves = []
-    for pos, ch in sorted((ed.get("edited_rows") or {}).items(), key=lambda x: int(x[0])):
-        d = lay[int(pos)]
-        if "Name in the output file" in ch:
-            d["header"] = str(ch["Name in the output file"] or "").strip() or d["col"]
-        if "Show in the table" in ch:
-            d["show"] = bool(ch["Show in the table"])
-        if ch.get("Position") is not None:
-            moves.append((d["col"], int(ch["Position"])))
-    for col, to in moves:
-        i = next(k for k, x in enumerate(lay) if x["col"] == col)
-        d = lay.pop(i)
-        lay.insert(max(0, min(to - 1, len(lay))), d)
-    st.session_state.layout = lay
-    st.session_state.layout_ver = st.session_state.get("layout_ver", 0) + 1  # a fresh editor
-    store_choice()
+    lay, moved = out_cols.apply_layout_edits(
+        base_layout, (st.session_state.get(LAYOUT_ED) or {}).get("edited_rows"))
+    if moved:  # the editor must show the new order
+        _new_layout_editor(lay)
+    store_choice(lay)
 
 
 def layout_reset() -> None:
-    st.session_state.layout = out_cols.default_layout(std_cols, std_groups)
-    st.session_state.layout_ver = st.session_state.get("layout_ver", 0) + 1
-    store_choice()
+    lay = out_cols.default_layout(std_cols, std_groups)
+    _new_layout_editor(lay)
+    store_choice(lay)
 
 
 def layout_editor() -> None:
-    names = out_cols.layout_headers(layout)
+    names = out_cols.layout_headers(base_layout)
     df = pd.DataFrame({
-        "Position": range(1, len(layout) + 1),
-        "Column": [d["col"] for d in layout],
-        "Name in the output file": [names[d["col"]] for d in layout],
-        "Show in the table": [d["show"] for d in layout],
+        "Position": range(1, len(base_layout) + 1),
+        "Column": [d["col"] for d in base_layout],
+        "Name in the output file": [names[d["col"]] for d in base_layout],
+        "Show in the table": [d["show"] for d in base_layout],
     })
     st.markdown("**Names and order.** To move a column, type its new position number. "
                 "To rename it, type in *Name in the output file*. Hidden columns are still in "
                 "the CSV and Excel files.")
     st.data_editor(
         df, hide_index=True, width="stretch", height=min(38 * (len(df) + 1), 600),
-        disabled=["Column"], key=f"layout_ed_{st.session_state.get('layout_ver', 0)}",
+        disabled=["Column"], key=LAYOUT_ED,
         on_change=layout_changed,
         column_config={
             "Position": st.column_config.NumberColumn(min_value=1, max_value=len(df), step=1,
@@ -1183,7 +1190,7 @@ with tab_all:
     view = res[res.status.isin(show)]
     st.caption(f"{len(view):,} of {len(res):,} rows shown.")
     st.session_state.table_ids = list(view.index)
-    show_all = st.toggle("Show all columns (also the columns from your source file)",
+    show_all = st.toggle("Show all columns (also the hidden ones)",
                          key="show_all_cols",
                          help="Change the names and order of the columns in step 4, "
                               "*Columns of the output file*.")
