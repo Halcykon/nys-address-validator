@@ -20,6 +20,9 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
   )
 )
+REM Say what happens first, so the window is never blank while Python loads.
+REM On a network drive this check can take a minute.
+echo Checking the Python packages. On a network drive this can take a minute...
 REM Install or repair the packages each time one of them is missing,
 REM for example after an install that stopped before it was complete.
 ".venv\Scripts\python.exe" -c "import duckdb, streamlit, pandas, usaddress, rapidfuzz, openpyxl, jellyfish" 2>nul

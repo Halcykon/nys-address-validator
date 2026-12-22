@@ -322,6 +322,10 @@ def update(root: Path, zip_path: Path | None = None, check_open: bool = True) ->
     print(f"Done. Updated to version {sha[:7] if sha else '(unknown)'}. "
           "Your data and packages were kept.")
     print("Double-click 1 Start Validator.bat to use the new version.")
+    if "Start Validator.bat" in removed:
+        # The old desktop shortcut points to the old file name.
+        print('If you have the "NY Address Validator" shortcut on your desktop, '
+              'double-click "3 Make Desktop Shortcut.bat" once to repair it.')
     return 0
 
 

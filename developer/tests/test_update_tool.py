@@ -170,6 +170,22 @@ def test_new_layout_is_accepted_and_old_files_are_deleted(tmp_path, old, monkeyp
     assert '"commit"' in (old / "portable" / "build_info.json").read_text()
 
 
+def test_old_start_file_removed_tells_to_repair_shortcut(tmp_path, old, monkeypatch, capsys):
+    monkeypatch.setattr(update_tool, "reinstall_packages", lambda r: True)
+    (old / "Start Validator.bat").write_text("old start")
+    layout = dict(NEW_LAYOUT)
+    layout["program/retired_files.txt"] = "Start Validator.bat\n"
+    assert update_tool.update(old, make_zip(tmp_path / "u.zip", layout), check_open=False) == 0
+    assert not (old / "Start Validator.bat").exists()
+    assert "3 Make Desktop Shortcut.bat" in capsys.readouterr().out
+
+
+def test_no_shortcut_hint_without_old_start_file(tmp_path, old, monkeypatch, capsys):
+    monkeypatch.setattr(update_tool, "reinstall_packages", lambda r: True)
+    assert update_tool.update(old, make_zip(tmp_path / "u.zip", NEW_LAYOUT), check_open=False) == 0
+    assert "3 Make Desktop Shortcut.bat" not in capsys.readouterr().out
+
+
 def test_retired_list_cannot_reach_kept_or_hidden_folders(tmp_path):
     src = tmp_path / "src"
     src.mkdir()
