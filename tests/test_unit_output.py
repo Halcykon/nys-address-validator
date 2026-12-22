@@ -13,7 +13,7 @@ import pandas as pd
 import pytest
 
 from validator import output as O
-from validator.normalize import from_parts, parse_full, split_unit, usps_unit
+from validator.normalize import from_parts, parse_full, split_unit, unit_parts, usps_unit
 from validator.pipeline import validate
 from validator.statewide_duckdb import StatewideMatcher
 
@@ -111,3 +111,82 @@ def test_franks_examples(matcher, full):
         assert out[O.CORRECTED].iloc[i] == corrected, line
         assert out["val_apt_unit"].iloc[i] == apt, line
     assert "text before the house number left out: SUPER 8" in res.reason.iloc[0]
+
+
+def test_hash_only_before_a_unit_number():
+    """Frank, 2026-12-22: '#' was put in front of words that are not a unit number."""
+    for typed, want in [("APT4B", "APT 4B"), ("APARTMENT-4B", "APT 4B"), ("APTB", "APT B"), ("FL2", "FL 2"), ("2FL", "FL 2"),
+                        ("2NDFLOOR", "FL 2"), ("STE100", "STE 100"), ("FIRST FLOOR", "FL 1"),
+                        ("FLOOR SECOND", "FL 2"), ("GROUND FLOOR", "GROUND FL"), ("APT 4 B", "APT 4B"),
+                        ("APT 3 LEFT", "APT 3 LEFT"), ("APT 2 & 3", "APT 2"), ("PRIVATE HOUSE", ""),
+                        ("N/A", ""), ("NONE", ""), ("C/O SMITH", ""), ("APT 5 ATTN JONES", "APT 5"),
+                        ("4B", "# 4B"), ("#7", "# 7"), ("B", "# B")]:
+        assert usps_unit(typed) == want, typed
+        assert usps_unit(want) == want, want  # the same text again gives the same result
+    # (unit, words left out, why a person must check the row)
+    assert unit_parts("PRIVATE HOUSE") == ("", "PRIVATE HOUSE", "")
+    assert unit_parts("C/O SMITH") == ("", "C/O SMITH", "left out of the apartment: C/O SMITH")
+    assert unit_parts("APT 2 & 3") == ("APT 2", "AND 3", "left out of the apartment: AND 3")
+    assert unit_parts("N/A") == ("", "", "")
+    assert unit_parts("2 FL 373") == ("FL 2 # 373", "", "not clear what 373 is")
+    assert unit_parts("2ND FLOOR #7") == ("FL 2 # 7", "", "")
+    assert unit_parts("APT 8G # D # 8G") == ("APT 8G", "D 8G", "apartment 8G typed two times")
+
+
+def test_words_left_out_of_the_apartment_are_in_the_reason(matcher):
+    df = pd.DataFrame({"h": ["12", "12", "12"], "s": ["MAIN ST", "MAIN ST", "MAIN ST APT 3 PRIVATE"],
+                       "u": ["PRIVATE HOUSE", "APT4B", ""], "c": ["Albany"] * 3, "z": ["12207"] * 3})
+    res = validate(df, {"house": "h", "street": "s", "unit": "u", "city": "c", "zip": "z"}, matcher)
+    out = O.build_output(res)
+    assert list(out["val_apt_unit"]) == ["", "APT 4B", "APT 3"]
+    assert out[O.CORRECTED].iloc[0] == "12 MAIN ST, ALBANY NY 12207"
+    assert out[O.CORRECTED].iloc[1] == "12 MAIN ST APT 4B, ALBANY NY 12207"
+    assert "left out of the apartment: PRIVATE HOUSE" in res.reason.iloc[0]
+    assert "left out of the apartment: PRIVATE" in res.reason.iloc[2]
+
+
+FRANK_1222_REFERENCE = [
+    ("WEST 31ST STREET", "NEW YORK", "10001", range(1, 100)),
+    ("PITT STREET", "NEW YORK", "10002", range(1, 200)),
+    ("EAST 10TH STREET", "NEW YORK", "10009", range(1, 500)),
+    ("BROADWAY", "NEW YORK", "10012", range(400, 700)),
+    ("EAST 29TH STREET", "NEW YORK", "10016", range(1, 400)),
+]
+
+# Frank's rows, 2026-12-22 (house numbers made up). (input, status, corrected, reason has)
+FRANK_1222_CASES = [
+    ("4 w 31st hotel wolcott1009 New York NY 10001", "REVIEW", "", ""),
+    ("12 Pitt street c/0 BRC F New York NY 10002", "REVIEW", "", "left out of the apartment: C/O BRC F"),
+    ("APT 8G 300 E 10th st ave D 8G New York NY 10009", "REVIEW", "", "apartment 8G typed two times"),
+    ("500 broadway 2 FL 373 New York NY 10012", "REVIEW", "", "not clear what 373 is"),
+    ("500 broadway 2 FL 373, New York NY 10012", "REVIEW", "", "not clear what 373 is"),
+    ("29 East 29th sr 10016 306 New York NY", "FIXED", "29 E 29TH ST # 306, NEW YORK NY 10016", ""),
+    ("29 East 29th sr 10016 306, New York NY", "FIXED", "29 E 29TH ST # 306, NEW YORK NY 10016", ""),
+    ("12 Pitt street, new410", "REVIEW", "", "numbers left out of the city: NEW410"),
+]
+
+
+@pytest.fixture(scope="module")
+def nyc_matcher(tmp_path_factory):
+    d = tmp_path_factory.mktemp("units_nyc")
+    rows = ["AddressNumber,CompleteStreetName,ZipCode,ZipName,CountyName,Latitude,Longitude"]
+    for street, city, z, houses in FRANK_1222_REFERENCE + [("PITT STREET", "NEW", "10002", range(1, 200))]:
+        rows.extend(f"{h},{street},{z},{city},,40.7,-73.9" for h in houses)
+    (d / "ref.csv").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "build_reference.py"), str(d / "ref.csv"),
+                        "--out", str(d / "ref.duckdb")], capture_output=True, text=True)
+    assert p.returncode == 0, p.stdout + p.stderr
+    m = StatewideMatcher(d / "ref.duckdb")
+    yield m
+    m.con.close()
+
+
+def test_franks_rows_with_unclear_apartments_go_to_review(nyc_matcher):
+    res = validate(pd.DataFrame({"a": [c[0] for c in FRANK_1222_CASES]}), {"full": "a"}, nyc_matcher)
+    out = O.build_output(res)
+    for i, (line, status, corrected, why) in enumerate(FRANK_1222_CASES):
+        assert res.status.iloc[i] == status, (line, res.status.iloc[i], res.reason.iloc[i])
+        if corrected:
+            assert out[O.CORRECTED].iloc[i] == corrected, line
+        assert why in res.reason.iloc[i], (line, res.reason.iloc[i])
+        assert "# C" not in out[O.CORRECTED].iloc[i] and "# D" not in out[O.CORRECTED].iloc[i], line

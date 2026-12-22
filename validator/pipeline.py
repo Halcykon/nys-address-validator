@@ -129,7 +129,7 @@ def _cols(r: Result, a: Address, raw: str = "") -> dict:
         "bbl": (b.extra.get("bbl", "") if b else ""),
         "bin": (b.extra.get("bin", "") if b else ""),
         "source": r.source,
-        "reason": "; ".join(x for x in (r.reason, *a.remarks, zip_note(a.zip)) if x),
+        "reason": "; ".join(dict.fromkeys(x for x in (*r.reason.split("; "), *a.remarks, zip_note(a.zip)) if x)),
     }
     if b and unit:
         d["std_address"] = d["std_address"].replace(",", f" {unit_label(unit)},", 1)
@@ -190,6 +190,14 @@ def validate(df: pd.DataFrame, mapping: dict, matcher: StatewideMatcher,
     for r in results:
         if r.status == NOT_FOUND:
             r.status = split_not_found(r.reason)
+    for r, a in zip(results, addrs):
+        # The apartment or the city text is not clear ("2 FL 373", "C/O BRC F",
+        # "NEW410"): a person checks it.
+        if r.status in (VALID, FIXED) and r.best and a.doubts:
+            r.status = REVIEW
+            r.reason = "; ".join(x for x in (r.reason, *a.doubts) if x)
+            if r.best not in r.candidates:
+                r.candidates = [r.best, *r.candidates]
         # The town of the match is not a USPS town for its ZIP: a person checks it.
         if r.status in (VALID, FIXED) and r.best:
             why = town_problem(r.best.city, r.best.zip)
