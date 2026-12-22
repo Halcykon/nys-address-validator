@@ -36,6 +36,9 @@ jobs:
         run: Expand-Archive dist/NY-Address-Validator-Windows.zip -DestinationPath unzipped
 
       - name: Smoke test (install packages, open validator, update)
+        env:
+          # The GitHub API allows only 60 requests an hour without a token.
+          GITHUB_TOKEN: ${{ github.token }}
         run: python portable/smoke_test.py "unzipped/NY Address Validator"
 
       - uses: actions/upload-artifact@v4
