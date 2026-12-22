@@ -64,7 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          notes="Portable Windows version. Unzip, then double-click "1 Start Validator.bat". No admin rights and no Python install are necessary. Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d)."
+          notes="Portable Windows version. Unzip, then double-click '1 Start Validator.bat'. No admin rights and no Python install are necessary. Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d)."
           if gh release view windows-portable >/dev/null 2>&1; then
             gh release edit windows-portable --notes "$notes"
           else
