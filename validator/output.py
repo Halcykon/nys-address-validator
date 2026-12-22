@@ -19,12 +19,7 @@ import pandas as pd
 
 from .choices import LINE_RE, problem_group
 from .normalize import DIRECTIONS, SUFFIXES, unit_label
-from .usps import USPS_SUFFIX, usps_city
-
-# Street suffixes for the output: Publication 28 Appendix C1, plus the matcher's list.
-OUT_SUFFIX = SUFFIXES | USPS_SUFFIX
-# USPS addresses have no punctuation (Publication 28): "O'BRIEN" -> "OBRIEN", "ST. JAMES" -> "ST JAMES".
-_PUNCT_RE = re.compile(r"['.,`\u2019]")
+from .usps import usps_city
 
 # ---------------------------------------------------------------- decisions
 OK, CHECK, NO = "1 OK TO MAIL", "2 CHECK BEFORE MAILING", "3 DO NOT MAIL"
@@ -114,22 +109,21 @@ GROUP_SHORT = {
 
 
 def usps_street(street: str) -> str:
-    """'WEST 42ND STREET' -> 'W 42ND ST', 'PARK AVENUE SOUTH' -> 'PARK AVE S',
-    'ROCKY GLEN' -> 'ROCKY GLN', "O'BRIEN AVENUE" -> 'OBRIEN AVE'.
+    """'WEST 42ND STREET' -> 'W 42ND ST', 'PARK AVENUE SOUTH' -> 'PARK AVE S'.
 
     A direction that is the street name stays a word ('EAST STREET' -> 'EAST ST').
     """
-    t = _PUNCT_RE.sub("", " ".join(str(street or "").upper().split())).split()
+    t = " ".join(str(street or "").upper().split()).split()
     if len(t) < 2:
         return " ".join(t)
     last = len(t) - 1
-    if len(t) >= 3 and t[last] in DIRECTIONS and t[last - 1] in OUT_SUFFIX:  # postdirectional
+    if len(t) >= 3 and t[last] in DIRECTIONS and t[last - 1] in SUFFIXES:  # postdirectional
         t[last] = DIRECTIONS[t[last]]
         last -= 1
-    if t[0] in DIRECTIONS and (last >= 2 or t[last] not in OUT_SUFFIX):     # predirectional
+    if t[0] in DIRECTIONS and (last >= 2 or t[last] not in SUFFIXES):     # predirectional
         t[0] = DIRECTIONS[t[0]]
-    if last > 0 and t[last] in OUT_SUFFIX:
-        t[last] = OUT_SUFFIX[t[last]]
+    if last > 0 and t[last] in SUFFIXES:
+        t[last] = SUFFIXES[t[last]]
     return " ".join(t)
 
 

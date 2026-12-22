@@ -3,40 +3,21 @@
 A test of 9,000 real New York addresses found these problems in the output:
 - NYC PAD matches had the borough as the city ("QUEENS", "MANHATTAN").
   USPS uses "NEW YORK" for Manhattan and the post office name in Queens.
-- Less common street suffixes were written out ("ROCKY GLEN", not "ROCKY GLN").
-- Punctuation stayed in the street ("O'BRIEN AVE").
+Frank chose (2026-12-22) to keep street names as the reference data writes
+them ("ROCKY GLEN", "O'BRIEN"), so only the city is changed to the USPS form.
 - Some city names had the NYS spelling, not the USPS one ("LEROY", not "LE ROY").
 """
 import pytest
 
 from validator import output as O
-from validator.usps import NYC_POSTAL_CITY, USPS_SUFFIX, usps_city
+from validator.usps import NYC_POSTAL_CITY, usps_city
 
 
-@pytest.mark.parametrize("street, expected", [
-    ("ROCKY GLEN", "ROCKY GLN"),
-    ("SOUTH BLUFF", "SOUTH BLF"),  # the direction is the name, as in "EAST ST"
-    ("REGULUS COURSE", "REGULUS CRSE"),
-    ("BREEZEWOOD COMMON", "BREEZEWOOD CMN"),
-    ("NORTH RIDGE ESTATE", "N RIDGE EST"),
-    ("MODENA COUNTRY CLUB", "MODENA COUNTRY CLB"),
-    ("O'BRIEN AVENUE", "OBRIEN AVE"),
-    ("ST. JAMES PLACE", "ST JAMES PL"),
-    # unchanged rules
-    ("WEST 42ND STREET", "W 42ND ST"),
-    ("PARK AVENUE SOUTH", "PARK AVE S"),
-    ("EAST STREET", "EAST ST"),
-    ("BROADWAY", "BROADWAY"),
-    ("ROUTE 9", "ROUTE 9"),
-])
-def test_usps_street(street, expected):
-    assert O.usps_street(street) == expected
-
-
-def test_suffix_table_has_the_usps_short_forms():
-    for name, short in {"AVENUE": "AVE", "BOULEVARD": "BLVD", "GLEN": "GLN", "CREEK": "CRK",
-                        "HOLLOW": "HOLW", "TRACE": "TRCE", "ESTATES": "ESTS", "STREET": "ST"}.items():
-        assert USPS_SUFFIX[name] == short
+def test_street_keeps_the_reference_spelling():
+    # Frank, 2026-12-22: keep the street as the reference data writes it ("ROCKY GLEN", not "ROCKY GLN").
+    assert O.usps_street("ROCKY GLEN") == "ROCKY GLEN"
+    assert O.usps_street("O'BRIEN AVENUE") == "O'BRIEN AVE"
+    assert O.usps_street("WEST 42ND STREET") == "W 42ND ST"
 
 
 @pytest.mark.parametrize("zip_, city", [
@@ -60,3 +41,32 @@ def test_usps_city_spelling():
     assert usps_city("LEROY", "14416") == "LEROY"  # only for the ZIP where USPS spells it so
     assert usps_city("albany", "12207") == "ALBANY"
     assert O.usps_line("8807", "KEENEY ROAD", "", "LEROY", "14482") == "8807 KEENEY RD, LE ROY NY 14482"
+
+
+def test_town_problem():
+    from validator.usps import town_problem
+    assert town_problem("POMONA", "10931") == "town POMONA is not a USPS town for ZIP 10931 (USPS: HILLBURN)"
+    assert town_problem("LEROY", "14482") == ""        # USPS spelling LE ROY
+    assert town_problem("DIX HILLS", "11746") == ""    # a name USPS accepts
+    assert town_problem("ALBANY", "99999") == ""       # ZIP not in the list: no check
+
+
+def test_town_not_usps_goes_to_check():
+    # Frank, 2026-12-22: the NYS town is not a USPS town for the ZIP -> 2 CHECK BEFORE MAILING.
+    import pandas as pd
+    from validator.classify import VALID, Candidate, Result
+    from validator.pipeline import validate
+
+    class Fake:
+        def match(self, addrs, progress=None):
+            return [Result(VALID, 1.0, c, [c], "NYS address points", "exact match")
+                    for a in addrs
+                    for c in [Candidate(1.0, a.house, "TORNE BROOK ROAD", a.city, a.zip)]]
+
+    df = pd.DataFrame([{"s": "3 TORNE BROOK RD", "c": "POMONA", "z": "10931"},
+                       {"s": "3 MAIN ST", "c": "HILLBURN", "z": "10931"}])
+    res = validate(df, {"street": "s", "city": "c", "zip": "z"}, Fake())
+    assert list(res.status) == ["REVIEW", "VALID"]
+    assert "not a USPS town" in res.reason.iloc[0]
+    out = O.build_output(res)
+    assert list(out.val_mailing_decision) == [O.CHECK, O.OK]

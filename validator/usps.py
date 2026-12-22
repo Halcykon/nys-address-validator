@@ -2,9 +2,9 @@
 
 USPS_CITY_SPELLING: see usps_city().
 
-USPS_SUFFIX: Publication 28, Appendix C1. The street suffix names (and the
-common ways to write them) with the Postal Service standard short form.
-Only for the output: the matcher uses normalize.SUFFIXES.
+ny_zip_cities.json: for each New York ZIP code, the city names that USPS
+accepts (the first is the USPS preferred name). From a copy of the USPS city
+list (zipcodes package, December 2026). See town_problem().
 
 NYC_POSTAL_CITY: the USPS city name for each New York City ZIP code. NYC PAD
 has the borough, but USPS does not use "MANHATTAN" or "QUEENS": Manhattan is
@@ -15,6 +15,10 @@ every ZIP that both have). ZIP 10000, which PAD uses in Central Park, is not a
 USPS ZIP and is not in the table.
 """
 from __future__ import annotations
+
+import json
+from functools import lru_cache
+from pathlib import Path
 
 # City names that the NYS Address Points file writes as one word where USPS
 # writes two ("LEROY" -> "LE ROY"), for the ZIP codes where this was found.
@@ -35,104 +39,6 @@ def usps_city(city: str, zip_: str) -> str:
     c = " ".join(str(city or "").upper().split())
     return USPS_CITY_SPELLING.get((str(zip_ or "").strip(), c), c)
 
-
-USPS_SUFFIX = {
-    "ALLEE": "ALY", "ALLEY": "ALY", "ALLY": "ALY", "ALY": "ALY", "ANEX": "ANX", "ANNEX": "ANX",
-    "ANNX": "ANX", "ANX": "ANX", "ARC": "ARC", "ARCADE": "ARC", "AV": "AVE", "AVE": "AVE",
-    "AVEN": "AVE", "AVENU": "AVE", "AVENUE": "AVE", "AVN": "AVE", "AVNUE": "AVE", "BAYOO": "BYU",
-    "BAYOU": "BYU", "BCH": "BCH", "BEACH": "BCH", "BEND": "BND", "BLF": "BLF", "BLUF": "BLF",
-    "BLUFF": "BLF", "BLUFFS": "BLFS", "BLVD": "BLVD", "BND": "BND", "BOT": "BTM", "BOTTM": "BTM",
-    "BOTTOM": "BTM", "BOUL": "BLVD", "BOULEVARD": "BLVD", "BOULV": "BLVD", "BR": "BR",
-    "BRANCH": "BR", "BRDGE": "BRG", "BRG": "BRG", "BRIDGE": "BRG", "BRK": "BRK", "BRNCH": "BR",
-    "BROOK": "BRK", "BROOKS": "BRKS", "BTM": "BTM", "BURG": "BG", "BURGS": "BGS", "BYP": "BYP",
-    "BYPA": "BYP", "BYPAS": "BYP", "BYPASS": "BYP", "BYPS": "BYP", "CAMP": "CP", "CANYN": "CYN",
-    "CANYON": "CYN", "CAPE": "CPE", "CAUSEWAY": "CSWY", "CAUSWAY": "CSWY", "CEN": "CTR",
-    "CENT": "CTR", "CENTER": "CTR", "CENTERS": "CTRS", "CENTR": "CTR", "CENTRE": "CTR",
-    "CIR": "CIR", "CIRC": "CIR", "CIRCL": "CIR", "CIRCLE": "CIR", "CIRCLES": "CIRS", "CK": "CRK",
-    "CLB": "CLB", "CLF": "CLF", "CLFS": "CLFS", "CLIFF": "CLF", "CLIFFS": "CLFS", "CLUB": "CLB",
-    "CMP": "CP", "CNTER": "CTR", "CNTR": "CTR", "CNYN": "CYN", "COMMON": "CMN", "COR": "COR",
-    "CORNER": "COR", "CORNERS": "CORS", "CORS": "CORS", "COURSE": "CRSE", "COURT": "CT",
-    "COURTS": "CTS", "COVE": "CV", "COVES": "CVS", "CP": "CP", "CPE": "CPE", "CR": "CRK",
-    "CRCL": "CIR", "CRCLE": "CIR", "CRECENT": "CRES", "CREEK": "CRK", "CRES": "CRES",
-    "CRESCENT": "CRES", "CRESENT": "CRES", "CREST": "CRST", "CRK": "CRK", "CROSSING": "XING",
-    "CROSSROAD": "XRD", "CRSCNT": "CRES", "CRSE": "CRSE", "CRSENT": "CRES", "CRSNT": "CRES",
-    "CRSSING": "XING", "CRSSNG": "XING", "CRT": "CT", "CSWY": "CSWY", "CT": "CT", "CTR": "CTR",
-    "CURVE": "CURV", "CV": "CV", "CYN": "CYN", "DALE": "DL", "DAM": "DM", "DIV": "DV",
-    "DIVIDE": "DV", "DL": "DL", "DM": "DM", "DR": "DR", "DRIV": "DR", "DRIVE": "DR",
-    "DRIVES": "DRS", "DRV": "DR", "DV": "DV", "DVD": "DV", "EST": "EST", "ESTATE": "EST",
-    "ESTATES": "ESTS", "ESTS": "ESTS", "EXP": "EXPY", "EXPR": "EXPY", "EXPRESS": "EXPY",
-    "EXPRESSWAY": "EXPY", "EXPW": "EXPY", "EXPY": "EXPY", "EXT": "EXT", "EXTENSION": "EXT",
-    "EXTENSIONS": "EXTS", "EXTN": "EXT", "EXTNSN": "EXT", "EXTS": "EXTS", "FALL": "FALL",
-    "FALLS": "FLS", "FERRY": "FRY", "FIELD": "FLD", "FIELDS": "FLDS", "FLAT": "FLT",
-    "FLATS": "FLTS", "FLD": "FLD", "FLDS": "FLDS", "FLS": "FLS", "FLT": "FLT", "FLTS": "FLTS",
-    "FORD": "FRD", "FORDS": "FRDS", "FOREST": "FRST", "FORESTS": "FRST", "FORG": "FRG",
-    "FORGE": "FRG", "FORGES": "FRGS", "FORK": "FRK", "FORKS": "FRKS", "FORT": "FT", "FRD": "FRD",
-    "FREEWAY": "FWY", "FREEWY": "FWY", "FRG": "FRG", "FRK": "FRK", "FRKS": "FRKS", "FRRY": "FRY",
-    "FRST": "FRST", "FRT": "FT", "FRWAY": "FWY", "FRWY": "FWY", "FRY": "FRY", "FT": "FT",
-    "FWY": "FWY", "GARDEN": "GDN", "GARDENS": "GDNS", "GARDN": "GDN", "GATEWAY": "GTWY",
-    "GATEWY": "GTWY", "GATWAY": "GTWY", "GDN": "GDN", "GDNS": "GDNS", "GLEN": "GLN",
-    "GLENS": "GLNS", "GLN": "GLN", "GRDEN": "GDN", "GRDN": "GDN", "GRDNS": "GDNS", "GREEN": "GRN",
-    "GREENS": "GRNS", "GRN": "GRN", "GROV": "GRV", "GROVE": "GRV", "GROVES": "GRVS", "GRV": "GRV",
-    "GTWAY": "GTWY", "GTWY": "GTWY", "HARB": "HBR", "HARBOR": "HBR", "HARBORS": "HBRS",
-    "HARBR": "HBR", "HAVEN": "HVN", "HAVN": "HVN", "HBR": "HBR", "HEIGHT": "HTS", "HEIGHTS": "HTS",
-    "HGTS": "HTS", "HIGHWAY": "HWY", "HIGHWY": "HWY", "HILL": "HL", "HILLS": "HLS", "HIWAY": "HWY",
-    "HIWY": "HWY", "HL": "HL", "HLLW": "HOLW", "HLS": "HLS", "HOLLOW": "HOLW", "HOLLOWS": "HOLW",
-    "HOLW": "HOLW", "HOLWS": "HOLW", "HRBOR": "HBR", "HT": "HTS", "HTS": "HTS", "HVN": "HVN",
-    "HWAY": "HWY", "HWY": "HWY", "INLET": "INLT", "INLT": "INLT", "IS": "IS", "ISLAND": "IS",
-    "ISLANDS": "ISS", "ISLE": "ISLE", "ISLES": "ISLE", "ISLND": "IS", "ISLNDS": "ISS",
-    "ISS": "ISS", "JCT": "JCT", "JCTION": "JCT", "JCTN": "JCT", "JCTNS": "JCTS", "JCTS": "JCTS",
-    "JUNCTION": "JCT", "JUNCTIONS": "JCTS", "JUNCTN": "JCT", "JUNCTON": "JCT", "KEY": "KY",
-    "KEYS": "KYS", "KNL": "KNL", "KNLS": "KNLS", "KNOL": "KNL", "KNOLL": "KNL", "KNOLLS": "KNLS",
-    "KY": "KY", "KYS": "KYS", "LA": "LN", "LAKE": "LK", "LAKES": "LKS", "LAND": "LAND",
-    "LANDING": "LNDG", "LANE": "LN", "LANES": "LN", "LCK": "LCK", "LCKS": "LCKS", "LDG": "LDG",
-    "LDGE": "LDG", "LF": "LF", "LGT": "LGT", "LIGHT": "LGT", "LIGHTS": "LGTS", "LK": "LK",
-    "LKS": "LKS", "LN": "LN", "LNDG": "LNDG", "LNDNG": "LNDG", "LOAF": "LF", "LOCK": "LCK",
-    "LOCKS": "LCKS", "LODG": "LDG", "LODGE": "LDG", "LOOP": "LOOP", "LOOPS": "LOOP",
-    "MALL": "MALL", "MANOR": "MNR", "MANORS": "MNRS", "MDW": "MDW", "MDWS": "MDWS",
-    "MEADOW": "MDW", "MEADOWS": "MDWS", "MEDOWS": "MDWS", "MEWS": "MEWS", "MILL": "ML",
-    "MILLS": "MLS", "MISSION": "MSN", "MISSN": "MSN", "ML": "ML", "MLS": "MLS", "MNR": "MNR",
-    "MNRS": "MNRS", "MNT": "MT", "MNTAIN": "MTN", "MNTN": "MTN", "MNTNS": "MTNS",
-    "MOTORWAY": "MTWY", "MOUNT": "MT", "MOUNTAIN": "MTN", "MOUNTAINS": "MTNS", "MOUNTIN": "MTN",
-    "MSN": "MSN", "MSSN": "MSN", "MT": "MT", "MTIN": "MTN", "MTN": "MTN", "NCK": "NCK",
-    "NECK": "NCK", "ORCH": "ORCH", "ORCHARD": "ORCH", "ORCHRD": "ORCH", "OVAL": "OVAL",
-    "OVERPASS": "OPAS", "OVL": "OVAL", "PARK": "PARK", "PARKS": "PARK", "PARKWAY": "PKWY",
-    "PARKWAYS": "PKWY", "PARKWY": "PKWY", "PASS": "PASS", "PASSAGE": "PSGE", "PATH": "PATH",
-    "PATHS": "PATH", "PIKE": "PIKE", "PIKES": "PIKE", "PINE": "PNE", "PINES": "PNES", "PK": "PARK",
-    "PKWAY": "PKWY", "PKWY": "PKWY", "PKWYS": "PKWY", "PKY": "PKWY", "PL": "PL", "PLACE": "PL",
-    "PLAIN": "PLN", "PLAINES": "PLNS", "PLAINS": "PLNS", "PLAZA": "PLZ", "PLN": "PLN",
-    "PLNS": "PLNS", "PLZ": "PLZ", "PLZA": "PLZ", "PNES": "PNES", "POINT": "PT", "POINTS": "PTS",
-    "PORT": "PRT", "PORTS": "PRTS", "PR": "PR", "PRAIRIE": "PR", "PRARIE": "PR", "PRK": "PARK",
-    "PRR": "PR", "PRT": "PRT", "PRTS": "PRTS", "PT": "PT", "PTS": "PTS", "RAD": "RADL",
-    "RADIAL": "RADL", "RADIEL": "RADL", "RADL": "RADL", "RAMP": "RAMP", "RANCH": "RNCH",
-    "RANCHES": "RNCH", "RAPID": "RPD", "RAPIDS": "RPDS", "RD": "RD", "RDG": "RDG", "RDGE": "RDG",
-    "RDGS": "RDGS", "RDS": "RDS", "REST": "RST", "RIDGE": "RDG", "RIDGES": "RDGS", "RIV": "RIV",
-    "RIVER": "RIV", "RIVR": "RIV", "RNCH": "RNCH", "RNCHS": "RNCH", "ROAD": "RD", "ROADS": "RDS",
-    "ROUTE": "RTE", "ROW": "ROW", "RPD": "RPD", "RPDS": "RPDS", "RST": "RST", "RUE": "RUE",
-    "RUN": "RUN", "RVR": "RIV", "SHL": "SHL", "SHLS": "SHLS", "SHOAL": "SHL", "SHOALS": "SHLS",
-    "SHOAR": "SHR", "SHOARS": "SHRS", "SHORE": "SHR", "SHORES": "SHRS", "SHR": "SHR",
-    "SHRS": "SHRS", "SKYWAY": "SKWY", "SMT": "SMT", "SPG": "SPG", "SPGS": "SPGS", "SPNG": "SPG",
-    "SPNGS": "SPGS", "SPRING": "SPG", "SPRINGS": "SPGS", "SPRNG": "SPG", "SPRNGS": "SPGS",
-    "SPUR": "SPUR", "SPURS": "SPUR", "SQ": "SQ", "SQR": "SQ", "SQRE": "SQ", "SQRS": "SQS",
-    "SQU": "SQ", "SQUARE": "SQ", "SQUARES": "SQS", "ST": "ST", "STA": "STA", "STATION": "STA",
-    "STATN": "STA", "STN": "STA", "STR": "ST", "STRA": "STRA", "STRAV": "STRA", "STRAVE": "STRA",
-    "STRAVEN": "STRA", "STRAVENUE": "STRA", "STRAVN": "STRA", "STREAM": "STRM", "STREET": "ST",
-    "STREETS": "STS", "STREME": "STRM", "STRM": "STRM", "STRT": "ST", "STRVN": "STRA",
-    "STRVNUE": "STRA", "SUMIT": "SMT", "SUMITT": "SMT", "SUMMIT": "SMT", "TER": "TER",
-    "TERR": "TER", "TERRACE": "TER", "THROUGHWAY": "TRWY", "TPK": "TPKE", "TPKE": "TPKE",
-    "TR": "TRL", "TRACE": "TRCE", "TRACES": "TRCE", "TRACK": "TRAK", "TRACKS": "TRAK",
-    "TRAFFICWAY": "TRFY", "TRAIL": "TRL", "TRAILS": "TRL", "TRAK": "TRAK", "TRCE": "TRCE",
-    "TRFY": "TRFY", "TRK": "TRAK", "TRKS": "TRAK", "TRL": "TRL", "TRLS": "TRL", "TRNPK": "TPKE",
-    "TRPK": "TPKE", "TUNEL": "TUNL", "TUNL": "TUNL", "TUNLS": "TUNL", "TUNNEL": "TUNL",
-    "TUNNELS": "TUNL", "TUNNL": "TUNL", "TURNPIKE": "TPKE", "TURNPK": "TPKE", "UN": "UN",
-    "UNDERPASS": "UPAS", "UNION": "UN", "UNIONS": "UNS", "VALLEY": "VLY", "VALLEYS": "VLYS",
-    "VALLY": "VLY", "VDCT": "VIA", "VIA": "VIA", "VIADCT": "VIA", "VIADUCT": "VIA", "VIEW": "VW",
-    "VIEWS": "VWS", "VILL": "VLG", "VILLAG": "VLG", "VILLAGE": "VLG", "VILLAGES": "VLGS",
-    "VILLE": "VL", "VILLG": "VLG", "VILLIAGE": "VLG", "VIS": "VIS", "VIST": "VIS", "VISTA": "VIS",
-    "VL": "VL", "VLG": "VLG", "VLGS": "VLGS", "VLLY": "VLY", "VLY": "VLY", "VLYS": "VLYS",
-    "VST": "VIS", "VSTA": "VIS", "VW": "VW", "VWS": "VWS", "WALK": "WALK", "WALKS": "WALK",
-    "WALL": "WALL", "WAY": "WAY", "WAYS": "WAYS", "WELL": "WL", "WELLS": "WLS", "WLS": "WLS",
-    "WY": "WAY", "XING": "XING",
-}
 
 NYC_POSTAL_CITY = {
     "10001": "NEW YORK", "10002": "NEW YORK", "10003": "NEW YORK", "10004": "NEW YORK",
@@ -196,3 +102,21 @@ NYC_POSTAL_CITY = {
     "11691": "FAR ROCKAWAY", "11692": "ARVERNE", "11693": "FAR ROCKAWAY", "11694": "ROCKAWAY PARK",
     "11695": "FAR ROCKAWAY", "11697": "BREEZY POINT",
 }
+
+
+@lru_cache(maxsize=1)
+def _zip_cities() -> dict[str, list[str]]:
+    return json.loads((Path(__file__).with_name("ny_zip_cities.json")).read_text(encoding="utf-8"))
+
+
+def town_problem(city: str, zip_: str) -> str:
+    """Text for the reason column if USPS does not use this town for this ZIP
+    ('POMONA', '10931' -> "town POMONA is not a USPS town for ZIP 10931 (USPS: HILLBURN)").
+    Empty if the town is good, or if the ZIP is not in the list.
+    Frank, 2026-12-22: such rows go to 2 CHECK BEFORE MAILING, because the
+    NYS data can have the town or the ZIP wrong."""
+    names = _zip_cities().get(str(zip_ or "").strip())
+    c = usps_city(city, zip_)
+    if not names or not c or c in names:
+        return ""
+    return f"town {c} is not a USPS town for ZIP {zip_} (USPS: {names[0]})"
