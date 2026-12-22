@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from .choices import CHOICES, apply_choice
+from .choices import CHOICES, apply_choice, line_with_unit
 
 USER_REASONS = ("chosen by user", "kept by user", "rejected by user")
 # The columns that apply_choice changes. An undo puts them back.
@@ -77,7 +77,11 @@ def restore(res: pd.DataFrame, saved: pd.DataFrame) -> tuple[int, int]:
         if ch.startswith("Match"):
             col = f"option_{ch[-1]}"
             now = res.loc[idx, col].fillna("").astype(str).to_numpy() if col in res else ""
-            ok = ok & (now == part["line"].to_numpy())
+            # A save from before 2026-12-22 has the match line without the apartment.
+            units = (res.loc[idx, "std_unit"].fillna("").astype(str).to_numpy()
+                     if "std_unit" in res else [""] * len(idx))
+            old = [line_with_unit(ln, u) for ln, u in zip(part["line"], units)]
+            ok = ok & ((now == part["line"].to_numpy()) | (now == pd.Series(old, dtype=str).to_numpy()))
         n = apply_choice(res, idx[ok], ch)
         applied += n
         skipped += len(idx) - n

@@ -13,6 +13,8 @@ from collections import Counter, defaultdict
 from dataclasses import replace
 from pathlib import Path
 
+import re
+
 import duckdb
 import pandas as pd
 from functools import lru_cache
@@ -148,6 +150,8 @@ def unit_tail(tok: str) -> bool:
         return True
     return _unit_id(tok) and tok not in _DIRS and tok not in _TYPES and tok not in SUFFIXES
 
+
+_ORDINAL = re.compile(r"^\d+(ST|ND|RD|TH)$")
 
 SOUNDS_LIKE_SCORE = 0.85  # below AUTO_FIX_MIN: a sound-alike match is always REVIEW
 SOUNDS_LIKE = "(sounds like)"
@@ -346,6 +350,41 @@ class StatewideMatcher:
             f"FROM addresses WHERE {where}", params).fetchall()
 
     def fuzzy(self, a: Address, boro: int | None = None) -> Result:
+        r = self._fuzzy_once(a, boro)
+        return self._keep_tail_unit(a, r, boro) or r
+
+    def _keep_tail_unit(self, a: Address, r: Result, boro: int | None) -> Result | None:
+        """'ADAM CLAYTON POWELL 5H' -> ADAM CLAYTON POWELL JR BOULEVARD, apartment 5H.
+
+        _peel_unit needs the street without its last word to be a street of
+        the ZIP or city. Here it is not ('ADAM CLAYTON POWELL', 'STATE'), but
+        the fuzzy match finds the street, and the apartment was lost (Frank,
+        2026-12-22). The last word is kept as the unit only if it looks like
+        an apartment (digits and letters: '5H', '12B', 'A3', never '12' or '5TH',
+        which can be a route number or a street), and the street without it
+        gives the same address. So the match does not change; only the unit is kept.
+        """
+        if r.unit or not r.best:
+            return None
+        toks = a.street_key.split()
+        if len(toks) < 2:
+            return None
+        tail = toks[-1]
+        if not (unit_tail(tail) and any(ch.isdigit() for ch in tail) and any(ch.isalpha() for ch in tail)
+                and not _ORDINAL.match(tail)):
+            return None
+        if tail in r.best.street.upper().split():
+            return None  # the word is part of the street name
+        r2 = self._fuzzy_once(replace(a, street=" ".join(toks[:-1]), notes=list(a.notes)), boro)
+        if not r2.best or (r2.best.house, r2.best.street, r2.best.zip) != (r.best.house, r.best.street, r.best.zip):
+            return None
+        note = f"unit '{tail}' taken from the street column"
+        r.unit = tail
+        r.best.changes.insert(0, note)
+        r.reason = "; ".join(x for x in (note, r.reason) if x)
+        return r
+
+    def _fuzzy_once(self, a: Address, boro: int | None = None) -> Result:
         h, sk, z, c = a.house_key, a.street_key, a.zip_key, a.city_key
         if not sk:
             return Result(NOT_FOUND, 0, None, [], SOURCE, "no street name")
