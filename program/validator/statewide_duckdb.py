@@ -9,6 +9,7 @@ Order of steps for each address:
 """
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from dataclasses import replace
 from pathlib import Path
@@ -31,9 +32,9 @@ from .classify import (FIXED, HOLD_DIRECTION, HOLD_DIRECTION_CHOICE, HOLD_LETTER
 # in the REVIEW options.
 HELD_SCORE = 0.85
 _HELD_LOW = (HOLD_STREET_EXISTS, HOLD_OTHER_TOWN, HOLD_NO_CITY, HOLD_ZIP_HAS_STREET)
-from .normalize import (DIRECTIONS, SUFFIXES, UNIT_WEAK, Address, _unit_id, city_key, route_parts,
+from .normalize import (DIRECTIONS, SUFFIXES, UNIT_WEAK, Address, _unit_id, city_key, house_key, route_parts,
                         same_spelling, street_base, street_canon, street_display, street_key, street_squash,
-                        street_squash_long)
+                        street_squash_long, usps_unit)
 from .nyc_pad import PadIndex
 from .router import borough_for
 
@@ -201,6 +202,34 @@ def _house_variants(h: str, known: list[str]) -> list[str]:
         near = abs(int(h) - int(k)) if h.isdigit() and k.isdigit() else 0
         out.append((rank, near, k))
     return [k for _, _, k in sorted(out)]
+
+
+# Readings of "<first> <second> STREET" (see two_numbers).
+LEAD_APT = "apartment first"       # "3B 512 W 143 ST": apartment 3B, house 512
+LEAD_HOUSE = "house first"         # "706 1520 WALTON AVE" read as 706 WALTON AVE
+LEAD_QUEENS = "Queens house"       # "37 15 81 ST": house 37-15 typed with a space
+NOTE_TWO_NUMBERS = "two numbers before the street"
+_NUM_RE = re.compile(r"\d+[A-Z]?")
+_HOUSE_NUM_RE = re.compile(r"\d+[A-Z]?(?:-\d+[A-Z]?)?")  # also a Queens house number: 37-15
+
+
+def two_numbers(a: Address) -> tuple[str, str, str] | None:
+    """('3B', '512', 'WEST 143RD ST 3B') for house '3B', street '512 WEST 143RD ST 3B':
+    two numbers before the street name. None if the address is not in this form.
+
+    Not for an ordinal street ("400 30TH ST": 30TH is the street), a fraction
+    ("12 1/2 MAIN ST"), or a range typed as the house ("12-14 MAIN ST").
+    The second number can be a Queens house number ("4F 21-54 45 AVE"). The street after the
+    second number must have a word that is not only a suffix or a direction.
+    The reference data decides which reading is right (StatewideMatcher.match).
+    """
+    toks = a.street.split()
+    if len(toks) < 2 or not _NUM_RE.fullmatch(a.house or "") or not _HOUSE_NUM_RE.fullmatch(toks[0]):
+        return None
+    rest = toks[1:]
+    if all(t in SUFFIXES or t in DIRECTIONS for t in rest):
+        return None
+    return a.house, toks[0], " ".join(rest)
 
 
 class StatewideMatcher:
@@ -492,6 +521,78 @@ class StatewideMatcher:
         return decide(cands, SOURCE, fail)  # fail: all candidates are below the REVIEW score
 
     def match(self, addrs: list[Address], progress=None) -> list[Result]:
+        out = self._match_once(addrs, progress)
+        # Two numbers before the street ("3B 512 W 143RD ST 3B", "706 1520 WALTON AVE"):
+        # if the address is not found as typed, try the other readings.
+        two = {i: tn for i, a in enumerate(addrs)
+               if out[i].status not in (VALID, FIXED) and (tn := two_numbers(a))}
+        if not two:
+            return out
+        jobs: list[tuple[int, str, Address]] = []
+        for i, (first, second, rest) in two.items():
+            a = addrs[i]
+            jobs.append((i, LEAD_APT, replace(a, house=second, street=rest, notes=list(a.notes))))
+            if "-" in second:
+                continue  # "4F 21-54 45 AVE": only the apartment reading
+            jobs.append((i, LEAD_HOUSE, replace(a, house=first, street=rest, notes=list(a.notes))))
+            if first.isdigit() and second.isdigit():
+                jobs.append((i, LEAD_QUEENS, replace(a, house=f"{first}-{second}", street=rest,
+                                                     notes=list(a.notes))))
+        found: dict[int, dict[str, Result]] = defaultdict(dict)
+        for (i, kind, alt), r in zip(jobs, self._match_once([j[2] for j in jobs])):
+            if r.status in (VALID, FIXED) and r.best and r.best.house_exact and \
+                    house_key(r.best.house) == alt.house_key:
+                found[i][kind] = r
+        for i, hits in found.items():
+            out[i] = self._two_numbers_result(addrs[i], two[i], hits)
+        return out
+
+    @staticmethod
+    def _two_numbers_result(a: Address, nums: tuple[str, str, str], hits: dict[str, Result]) -> Result:
+        """Choose between the readings of '<first> <second> STREET' that the data has.
+
+        Only one reading is in the data:
+          LEAD_APT    the first number is the apartment. FIXED if the same
+                      apartment is also at the end ("3B 512 W 143 ST 3B"),
+                      else REVIEW with this reading as option 1.
+          LEAD_HOUSE  the second number is left out: REVIEW (text dropped).
+          LEAD_QUEENS a Queens house number typed with a space: REVIEW.
+        More than one reading is in the data: REVIEW, each reading an option.
+        The address as typed was not found, else this is not called.
+        """
+        first, second, _ = nums
+        if len(hits) == 1 and LEAD_APT in hits:
+            r = hits[LEAD_APT]
+            end_units = [u for u in (usps_unit(a.unit), usps_unit(r.unit)) if u]
+            repeat = usps_unit(first) in end_units
+            unit = r.unit if repeat or usps_unit(a.unit) == usps_unit(first) else \
+                " ".join(x for x in (first, r.unit) if x)
+            note = f"'{first}' before the house number read as the apartment"
+            if repeat:
+                note += " (the same apartment is at the end too)"
+            changes = [note, *r.best.changes]
+            best = replace(r.best, changes=changes)
+            if repeat:
+                return Result(FIXED, r.confidence, best, [best], r.source, "; ".join(changes), unit=unit)
+            return Result(REVIEW, min(r.confidence, 0.9), best, [best], r.source,
+                          f"{NOTE_TWO_NUMBERS}: " + "; ".join(changes), unit=unit)
+        cands = []
+        # A Queens house number typed with a space is the most usual of these.
+        kinds = [k for k in (LEAD_QUEENS, LEAD_APT, LEAD_HOUSE) if k in hits]
+        for kind in kinds:
+            r = hits[kind]
+            why = {LEAD_APT: f"'{first}' read as the apartment",
+                   LEAD_QUEENS: f"house number '{first} {second}' read as '{first}-{second}'",
+                   LEAD_HOUSE: f"'{second}' after the house number left out"}[kind]
+            cands.append(replace(r.best, changes=[why, *r.best.changes]))
+        top = hits[kinds[0]]
+        unit = top.unit
+        if kinds[0] == LEAD_APT and usps_unit(first) not in (usps_unit(a.unit), usps_unit(unit)):
+            unit = " ".join(x for x in (first, unit) if x)
+        return Result(REVIEW, min(top.confidence, 0.9), cands[0], cands, top.source,
+                      f"{NOTE_TWO_NUMBERS}: " + "; ".join(cands[0].changes), unit=unit)
+
+    def _match_once(self, addrs: list[Address], progress=None) -> list[Result]:
         boros = [borough_for(a) for a in addrs] if self.pad else [None] * len(addrs)
 
         # NYC alias -> the street name that the NYS data uses.
