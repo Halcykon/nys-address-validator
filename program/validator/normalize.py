@@ -8,6 +8,7 @@ sides always agree.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from dataclasses import dataclass, field
 
 import usaddress
@@ -77,12 +78,16 @@ USPS_UNIT = {
     "UNIT": "UNIT", "ROOM": "RM", "RM": "RM", "DEPARTMENT": "DEPT", "DEPT": "DEPT",
     "LOT": "LOT", "TRAILER": "TRLR", "TRLR": "TRLR", "SPACE": "SPC", "SPC": "SPC",
     "HANGAR": "HNGR", "HNGR": "HNGR", "PIER": "PIER", "SLIP": "SLIP", "STOP": "STOP", "KEY": "KEY",
-    "BASEMENT": "BSMT", "BSMT": "BSMT", "FRONT": "FRNT", "FRNT": "FRNT", "LOBBY": "LBBY",
-    "LBBY": "LBBY", "LOWER": "LOWR", "LOWR": "LOWR", "OFFICE": "OFC", "OFC": "OFC",
-    "PENTHOUSE": "PH", "PH": "PH", "REAR": "REAR", "SIDE": "SIDE", "UPPER": "UPPR", "UPPR": "UPPR",
+    "BASEMENT": "BSMT", "BSMT": "BSMT", "OFFICE": "OFC", "OFC": "OFC",
+    "PENTHOUSE": "PH", "PH": "PH", "REAR": "REAR", "SIDE": "SIDE",
+    # Frank, 2026-12-22: these stay as typed. The USPS short forms (LOWR, UPPR,
+    # FRNT, LBBY) look like typing errors to people.
+    "FRONT": "FRONT", "FRNT": "FRNT", "LOBBY": "LOBBY", "LBBY": "LBBY",
+    "LOWER": "LOWER", "LOWR": "LOWR", "UPPER": "UPPER", "UPPR": "UPPR",
 }
 # These short forms need no unit number ("REAR", "BSMT").
-USPS_UNIT_NO_NUMBER = {"BSMT", "FRNT", "LBBY", "LOWR", "OFC", "PH", "REAR", "SIDE", "UPPR"}
+USPS_UNIT_NO_NUMBER = {"BSMT", "FRNT", "FRONT", "LBBY", "LOBBY", "LOWR", "LOWER", "OFC", "PH", "REAR",
+                       "SIDE", "UPPR", "UPPER"}
 _UNIT_ID_RE = re.compile(r"[A-Z]|[A-Z]{0,2}\d[A-Z0-9-]*")   # A, 4B, B12, 2-B, 12
 _NUMBER_RE = re.compile(r"\d+(ST|ND|RD|TH)?")
 ORDINAL_RE = re.compile(r"^(\d+)(ST|ND|RD|TH)$")
@@ -887,6 +892,20 @@ def _parse_commas(raw: str) -> Address | None:
     return a if a.house and a.street else None
 
 
+# Words that tell the part of the building ("LOWER REAR"), not the city.
+_POSITION_WORDS = {"REAR", "FRONT", "FRNT", "UPPER", "UPPR", "LOWER", "LOWR", "BACK", "BSMT", "BASEMENT",
+                   "UPSTAIRS", "DOWNSTAIRS", "LOBBY", "LBBY", "SIDE", "TOP", "LEFT", "RIGHT"}
+
+
+@lru_cache(maxsize=1)
+def _known_cities() -> frozenset[str]:
+    """City names that USPS uses in New York ('UPPER JAY'), and the NYS data's 'UPPER JAY'."""
+    import json
+    from pathlib import Path
+    d = json.loads(Path(__file__).with_name("ny_zip_cities.json").read_text(encoding="utf-8"))
+    return frozenset({c for names in d.values() for c in names} | {"UPPER JAY"})
+
+
 def parse_full(text: str | None) -> Address:
     """Parse a one-line address ("123 Main St Apt 2, Albany NY 12207")."""
     raw = str(text or "").strip()
@@ -932,6 +951,15 @@ def parse_full(text: str | None) -> Address:
         dest = _US_MAP.get(label)
         if dest:
             parts.setdefault(dest, []).append(value.strip(","))
+    # "242 QUAKER ST LOWER REAR WALLKILL NY": the parser puts the position words
+    # in the city. They are the unit (not in "UPPER JAY", a real town).
+    city = parts.get("city", [])
+    k = 0
+    while k < len(city) - 1 and city[k].upper() in _POSITION_WORDS:
+        k += 1
+    if k and " ".join(city).upper() not in _known_cities():
+        parts.setdefault("unit", []).extend(city[:k])
+        parts["city"] = city[k:]
     a = from_parts(
         house=_drop_ordinals(" ".join(parts.get("house", []))).replace(" ", ""),
         street=" ".join(parts.get("street", [])),
