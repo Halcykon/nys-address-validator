@@ -73,3 +73,11 @@ def test_problem_groups():
     assert list(problem_group(r)) == ["House number changed", "Several possible matches",
                                       "Only the ZIP code differs", "Street name corrected",
                                       "City corrected", "Other"]
+
+
+def test_search_url():
+    from validator.choices import search_url
+    assert search_url("12 Main St #4B, Albany NY") == \
+        "https://www.google.com/search?q=12+Main+St+%234B%2C+Albany+NY"
+    assert search_url("  5   Oak  Ave ") == "https://www.google.com/search?q=5+Oak+Ave"
+    assert search_url("") == "" and search_url(None) == ""
