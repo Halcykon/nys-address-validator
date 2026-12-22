@@ -16,7 +16,8 @@ import streamlit as st
 
 from validator import nyc_geosupport
 from validator import review_store
-from validator.choices import CHOICES, GROUPS, RISKY_GROUPS, apply_choice, highlight, problem_group
+from validator.choices import (CHOICES, GROUPS, RISKY_GROUPS, apply_choice, highlight, problem_group,
+                               search_url)
 from validator.pipeline import FIELDS, city_problem, guess_mapping, map_warning, validate
 from validator.runtools import (Job, JobBoard, Settings, check_folder, fmt_duration, output_name,
                                 remember_mapping, remembered_mapping, save_csv)
@@ -500,6 +501,27 @@ LABELS = {
     "source_file": "Input file",
 }
 
+# A small search icon next to the address as entered: one click opens a Google
+# search for that one address in a new browser tab. Nothing is sent without a click.
+SEARCH_COL = "🔍"
+SEARCH_HELP = "Search Google for the address as entered (opens a new tab)"
+SEARCH_CONFIG = st.column_config.LinkColumn(SEARCH_COL, display_text="🔍", width="small",
+                                            help=SEARCH_HELP)
+
+
+def search_icon(address) -> str:
+    """Markdown: a 🔍 link to a Google search for address ("" if it is empty)."""
+    url = search_url(address)
+    return f' [🔍]({url} "Search Google for this address")' if url else ""
+
+
+def with_search(df: pd.DataFrame, after: str, address: pd.Series) -> pd.DataFrame:
+    """df with a 🔍 link column just after the column after."""
+    df = df.copy()
+    df.insert(list(df.columns).index(after) + 1, SEARCH_COL, address.map(search_url))
+    return df
+
+
 
 def changed(n: int, msg: str = "") -> None:
     st.session_state.res_ver = st.session_state.get("res_ver", 0) + 1
@@ -708,7 +730,7 @@ def review_panel(keys_on: bool) -> None:
         left, right = st.columns(2)
         with left:
             st.caption("Address as entered")
-            st.markdown(f"### {row['input_address'] or '(empty)'}")
+            st.markdown(f"### {row['input_address'] or '(empty)'}{search_icon(row['input_address'])}")
             group = problem_group(pd.Series([row["reason"]])).iloc[0]
             if row["status"] == "REVIEW" and group in RISKY_GROUPS:
                 st.warning(f"**{group}.** {RISKY_GROUPS[group]}", icon="⚠️")
@@ -794,8 +816,10 @@ def confirm_bulk(name: str, idx: list, choice: str) -> None:
     cols = {"Address as entered": ex["input_address"]}
     if choice == "Match 1":
         cols["Match 1 (the new address)"] = ex["option_1"]
-    st.dataframe(pd.DataFrame(cols), hide_index=True, width="stretch",
-                 column_config={k: st.column_config.TextColumn(k, width="large") for k in cols})
+    st.dataframe(with_search(pd.DataFrame(cols), "Address as entered", ex["input_address"]),
+                 hide_index=True, width="stretch",
+                 column_config={k: st.column_config.TextColumn(k, width="large") for k in cols}
+                 | {SEARCH_COL: SEARCH_CONFIG})
     st.caption("You can undo this with **Undo** or **Ctrl+Z**.")
     d1, d2 = st.columns(2)
     if d1.button(f"Yes, apply to {len(rows):,} rows", type="primary", width="stretch"):
@@ -847,7 +871,7 @@ with tab_bulk:
                 h1.caption(help_)
                 h2.metric("Rows", f"{len(rows):,}")
                 ex = rows.iloc[0]
-                st.markdown(f"Example: {ex['input_address']} → {highlight(ex['option_1'], ex['input_address'])}")
+                st.markdown(f"Example: {ex['input_address']}{search_icon(ex['input_address'])} → {highlight(ex['option_1'], ex['input_address'])}")
                 risky = name in RISKY_GROUPS
                 if risky:
                     st.caption("⚠️ Check these with care. We suggest **Review these** (one by one).")
@@ -865,11 +889,14 @@ with tab_bulk:
                     st.session_state.goto_tab = TAB_ONE  # open the review tab
                     st.rerun()
                 with st.expander("See the first rows of this group"):
-                    st.dataframe(rows[["confidence", "input_address", "option_1", "reason"]].head(50),
+                    first = rows.head(50)
+                    st.dataframe(with_search(first[["confidence", "input_address", "option_1", "reason"]],
+                                             "input_address", first["input_address"]),
                                  use_container_width=True, hide_index=True,
                                  column_config={k: LABELS[k] for k in ["input_address", "option_1", "reason"]}
                                  | {"confidence": st.column_config.ProgressColumn(
-                                     "Confidence", min_value=0, max_value=1)})
+                                     "Confidence", min_value=0, max_value=1),
+                                    SEARCH_COL: SEARCH_CONFIG})
 
 # ---- the full table, editable in the choice column.
 # ---- the output columns: ID and name columns, and the user's order and names.
@@ -1021,9 +1048,11 @@ with tab_all:
                          help="Change the names and order of the columns in step 4, "
                               "*Columns of the output file*.")
     shown = [d["col"] for d in layout if show_all or d["show"]]
-    heads = out_cols.layout_headers(layout, reserved=[EDIT_COL])
+    heads = out_cols.layout_headers(layout, reserved=[EDIT_COL, SEARCH_COL])
     table = std_out.loc[view.index, shown].rename(columns=heads)
     table.insert(0, EDIT_COL, res.loc[view.index, "choose"].fillna("").astype(str))
+    if heads.get(out_cols.ORIGINAL) in table.columns:
+        table = with_search(table, heads[out_cols.ORIGINAL], res.loc[view.index, "input_address"])
     st.caption("To choose in the table: click a cell in the **✏️ Your choice** column and pick a value. "
                "The choice is saved at once. The other columns are read-only. The columns are in the "
                "same order, with the same names, as in the output file.")
@@ -1034,7 +1063,8 @@ with tab_all:
         disabled=[c for c in table.columns if c != EDIT_COL],
         column_config={EDIT_COL: st.column_config.SelectboxColumn(
             EDIT_COL, help="Pick Match 1-3, Keep as entered, or Reject",
-            options=[""] + CHOICES, width="medium")},
+            options=[""] + CHOICES, width="medium"),
+            SEARCH_COL: SEARCH_CONFIG},
         key="editor",
         on_change=save_table_edits,
     )

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import quote_plus
 
 import pandas as pd
 
@@ -82,6 +83,12 @@ def _words(text: str) -> set[str]:
         if m:
             out.add(m.group(1))
     return out
+
+
+def search_url(address) -> str:
+    """A Google search link for one address ("" for an empty address)."""
+    text = " ".join(str(address or "").split())
+    return f"https://www.google.com/search?q={quote_plus(text)}" if text else ""
 
 
 def highlight(line: str, original: str) -> str:
